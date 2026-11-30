@@ -23,9 +23,9 @@ from .config import Config, normalize_version
 from .discovery import (
     MIN_VERSION,
     VersionInfo,
-    _windows_probe_bases,
     default_version,
     discover,
+    windows_probe_bases,
 )
 from .extract import (
     clean_punct,
@@ -538,14 +538,21 @@ class Index:
         )
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()
-        self.version = self._meta("version")
+        self.version = self.meta("version")
 
     def close(self) -> None:
         """Close the database connection."""
         self.conn.close()
 
-    def _meta(self, key: str) -> str | None:
-        """Return a value from the `meta` table, or None when the key is absent."""
+    def meta(self, key: str) -> str | None:
+        """Return a value from the `meta` table.
+
+        Args:
+            key: Meta key to look up.
+
+        Returns:
+            The stored value, or None when the key is absent.
+        """
         r = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return r[0] if r else None
 
@@ -585,9 +592,9 @@ class Index:
                 ).fetchone()[0],
                 "kinds": kinds,
                 "sections": sections,
-                "root": self._meta("root"),
-                "built_at": int(self._meta("built_at") or 0),
-                "build_stats": json.loads(self._meta("stats") or "{}"),
+                "root": self.meta("root"),
+                "built_at": int(self.meta("built_at") or 0),
+                "build_stats": json.loads(self.meta("stats") or "{}"),
             }
 
     # ---- lookups
@@ -1052,7 +1059,7 @@ def _search_bases(cfg: Config) -> list[Path]:
             bases.append(r.parent)
         return bases
     if os.name == "nt":
-        return _windows_probe_bases()
+        return windows_probe_bases()
     return []
 
 
@@ -1190,7 +1197,15 @@ class IndexManager:
         return cls(info.root, version, progress=progress)
 
     def content_signature(self, version: str) -> tuple | None:
-        """Lazily computed, cached content signature (None if unavailable)."""
+        """Return the lazily computed, cached content signature of a version.
+
+        Args:
+            version: Version label, e.g. `v37`.
+
+        Returns:
+            The source's content signature, or None when the help is cached-only,
+            unreachable, or cannot be read.
+        """
         info = self.versions[version]
         if info.cached or not _reachable(info.root):
             return None
@@ -1199,9 +1214,20 @@ class IndexManager:
                 self._signatures[version] = self._make_source(
                     version
                 ).content_signature()
-            except Exception:
+            except OSError:
                 self._signatures[version] = None
         return self._signatures[version]
+
+    def loaded(self, version: str) -> Index | None:
+        """Return the already-open index for a version without building or waiting.
+
+        Args:
+            version: Version label, e.g. `v37`.
+
+        Returns:
+            The open index, or None when it has not been loaded.
+        """
+        return self._indexes.get(version)
 
     def db_path(self, version: str) -> Path:
         """Return the database file path for a version."""
@@ -1262,7 +1288,7 @@ class IndexManager:
         try:
             if dbp.exists():
                 idx = Index(dbp)
-                fp = idx._meta("fingerprint") or ""
+                fp = idx.meta("fingerprint") or ""
                 if not fp.endswith(_fingerprint_suffix(info.root)):
                     idx.close()
                     idx = None
@@ -1274,7 +1300,7 @@ class IndexManager:
                 "cached index exists"
             )
         st.rebuilt = False
-        st.stats = json.loads(idx._meta("stats") or "{}")
+        st.stats = json.loads(idx.meta("stats") or "{}")
         self._indexes[version] = idx
         st.phase, st.finished = "ready", time.time()
         st.done = st.total = st.stats.get("pages", 0)
@@ -1328,7 +1354,7 @@ class IndexManager:
             if dbp.exists() and not force:
                 try:
                     idx = Index(dbp)
-                    if idx._meta("fingerprint") == fp:
+                    if idx.meta("fingerprint") == fp:
                         fresh = True
                     else:
                         idx.close()
@@ -1346,7 +1372,7 @@ class IndexManager:
                 st.rebuilt, st.stats = True, stats
             else:
                 st.rebuilt = False
-                st.stats = json.loads(idx._meta("stats") or "{}")
+                st.stats = json.loads(idx.meta("stats") or "{}")
             old = self._indexes.get(version)
             self._indexes[version] = idx
             if old:

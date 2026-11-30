@@ -13,20 +13,20 @@ from studio5000_docs_mcp.config import Config
 from studio5000_docs_mcp.index import IndexManager
 
 
-def test_windows_probe_bases_fall_back_without_env(monkeypatch):
+def testwindows_probe_bases_fall_back_without_env(monkeypatch):
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
     monkeypatch.delenv("ProgramFiles", raising=False)
-    bases = [str(b) for b in discovery._windows_probe_bases()]
+    bases = [str(b) for b in discovery.windows_probe_bases()]
     assert len(bases) == 2
     assert "Program Files (x86)" in bases[0]
     assert "Program Files" in bases[1] and "(x86)" not in bases[1]
     assert all(b.endswith("Studio 5000") for b in bases)
 
 
-def test_windows_probe_bases_dedupe_case_insensitive(monkeypatch):
+def testwindows_probe_bases_dedupe_case_insensitive(monkeypatch):
     monkeypatch.setenv("ProgramFiles(x86)", r"C:\Program Files")
     monkeypatch.setenv("ProgramFiles", r"c:\program files")
-    assert len(discovery._windows_probe_bases()) == 1
+    assert len(discovery.windows_probe_bases()) == 1
 
 
 def test_rediscovery_after_help_root_appears(synthetic_root, tmp_path, monkeypatch):

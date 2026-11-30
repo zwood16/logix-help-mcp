@@ -656,8 +656,9 @@ def get_help_statistics(version: str | None = None) -> str:
     ]
     if st.error:
         lines.append(f"error: {st.error}")
-    if v in m._indexes:
-        s = m._indexes[v].stats()
+    loaded = m.loaded(v)
+    if loaded is not None:
+        s = loaded.stats()
         lines += [
             f"pages: {s['pages']}  (with breadcrumb: {s['with_breadcrumb']})",
             "breadcrumb sources: "

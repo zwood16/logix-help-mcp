@@ -15,10 +15,6 @@ def test_toc_loads_child_file_despite_has_children_false(synthetic_root):
     ]
 
 
-def test_toc_title_strips_html(synthetic_root):
-    assert OxygenSource(synthetic_root, "v99").toc_title() == "Synthetic Help"
-
-
 def test_toc_missing_returns_empty(tmp_path):
     (tmp_path / "oxygen-webhelp").mkdir()
     assert OxygenSource(tmp_path, "v99").toc() == []

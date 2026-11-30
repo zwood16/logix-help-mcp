@@ -59,7 +59,7 @@ def _version_from_path(p: Path) -> str | None:
     return None
 
 
-def _windows_probe_bases() -> list[Path]:
+def windows_probe_bases() -> list[Path]:
     """Return default Studio 5000 install folders to probe on Windows.
 
     Covers the Program Files (x86) and Program Files locations, deduplicated.
@@ -156,7 +156,7 @@ def discover(cfg: Config) -> dict[str, VersionInfo]:
                         if found:
                             break
     elif os.name == "nt":
-        for base in _windows_probe_bases():
+        for base in windows_probe_bases():
             found.extend(_scan_studio5000(base))
     return {v.version: v for v in sorted(found, key=lambda v: v.number)}
 

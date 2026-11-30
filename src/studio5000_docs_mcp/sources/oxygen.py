@@ -258,21 +258,6 @@ class OxygenSource:
         add(root.get("topics", []), None)
         return nodes
 
-    def toc_title(self) -> str:
-        """Read the title of the TOC root.
-
-        Returns:
-            The title from `nav-links.js`, or an empty string if it cannot be read.
-        """
-        try:
-            return _strip_html(
-                _load_js_object(self.root / NAVLINKS_DIR / "nav-links.js").get(
-                    "title", ""
-                )
-            )
-        except OSError, ValueError:
-            return ""
-
     # ---------- help ids ----------
     def help_ids(self) -> list[tuple[str, str]]:
         """Load context-help IDs from `context-help-map.xml` and `rs5000.csv`.

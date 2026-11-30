@@ -43,4 +43,11 @@ select = [
     "UP",  # pyupgrade (suggests modern syntax upgrades)
     "B",   # flake8-bugbear (catches common bugs and gotchas)
     "SIM", # flake8-simplify (suggests cleaner, more elegant code)
+    "D",   # pydocstyle (docstrings, for generated API docs)
 ]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]

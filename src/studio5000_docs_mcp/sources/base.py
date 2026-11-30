@@ -10,6 +10,7 @@ from __future__ import annotations
 import multiprocessing
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 
@@ -125,13 +126,24 @@ class HelpSource(Protocol):
     """
 
     version: str
-    root: object
+    root: Path
 
     def fingerprint(self) -> str:
         """Return a cheap string that changes when the help content changes.
 
         Returns:
             The source fingerprint used for cache invalidation.
+        """
+
+    def content_signature(self) -> tuple:
+        """Return a cheap identity of the help content.
+
+        Used by `list_versions` to flag versions with identical help. Sources whose
+        help content is byte-identical must return equal values, and values from
+        different formats must not collide (include the format name).
+
+        Returns:
+            A hashable tuple identifying the help content.
         """
 
     def iter_pages(self) -> Iterator[RawPage]:
