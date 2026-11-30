@@ -1,6 +1,13 @@
 """Smoke test: start the server over stdio, list tools, call a few of them.
 
+Starts `python -m studio5000_docs_mcp.server` as a stdio subprocess with the
+current environment, prints the server info and tool list, then calls each tool
+and prints the first 600 characters of the result. It also checks that a bad
+`get_image` path and an unknown `get_page` id come back with `is_error=True`.
+
 Usage: S5K_HELP_ROOT=... uv run python scripts/smoke_stdio.py
+
+Exit code is 0 when every call behaves as expected, 1 otherwise.
 """
 
 import asyncio
@@ -12,6 +19,12 @@ from mcp.client.stdio import stdio_client
 
 
 async def main() -> int:
+    """Run the smoke test against a freshly started stdio server.
+
+    Returns:
+        0 if all normal calls succeed and both deliberate bad calls report
+        errors, otherwise 1.
+    """
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "studio5000_docs_mcp.server"],

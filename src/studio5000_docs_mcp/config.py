@@ -15,15 +15,32 @@ APP_NAME = "studio5000-docs-mcp"
 
 @dataclass
 class Config:
-    help_root: Path | None = None  # S5K_HELP_ROOT / --root
-    version: str | None = None  # S5K_VERSION / --version (e.g. "v37" or "37")
-    db_dir: Path | None = None  # S5K_DB_DIR
+    """Runtime configuration for the server.
+
+    Attributes:
+        help_root: Help root from S5K_HELP_ROOT or --root.
+        version: Default version from S5K_VERSION or --version (e.g. "v37" or "37").
+        db_dir: Index database directory from S5K_DB_DIR.
+        force_rebuild: Rebuild the index even if the cache is fresh.
+        transport: MCP transport, "stdio" or "streamable-http".
+        build_only: Build the index, print statistics, then exit.
+        build_all: With build_only (--all), build every discovered version.
+    """
+
+    help_root: Path | None = None
+    version: str | None = None
+    db_dir: Path | None = None
     force_rebuild: bool = False
     transport: str = "stdio"
     build_only: bool = False
-    build_all: bool = False  # --all (with --build-only): build every version
+    build_all: bool = False
 
     def resolved_db_dir(self) -> Path:
+        """Return the index database directory.
+
+        Returns:
+            `db_dir` if set, else the platformdirs user cache directory for the app.
+        """
         return self.db_dir if self.db_dir else Path(user_cache_dir(APP_NAME))
 
 
@@ -31,9 +48,18 @@ _VERSION_RE = re.compile(r"^v?(\d+)(?:\.\d+)*$")
 
 
 def normalize_version(v: str | None) -> str | None:
-    """'v37', '37', '37.00', 'v33.01' -> 'v37' / 'v33' (major only).
+    """Normalize a version string to its major version.
 
-    Anything else is returned stripped and lowercased so lookups fail as unknown."""
+    'v37', '37', '37.00' and 'v33.01' become 'v37', 'v37', 'v37' and 'v33' (major
+    only).
+
+    Args:
+        v: Version string, or None.
+
+    Returns:
+        The normalized 'v<major>' string, or None if `v` is empty. Anything that is
+        not a version is returned stripped and lowercased so lookups fail as unknown.
+    """
     if not v:
         return None
     v = v.strip().lower()
@@ -44,6 +70,12 @@ def normalize_version(v: str | None) -> str | None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line argument parser.
+
+    Returns:
+        The parser with --root, --version, --force-rebuild, --transport,
+        --build-only and --all.
+    """
     p = argparse.ArgumentParser(
         prog=APP_NAME,
         description=(
@@ -79,6 +111,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_config(argv: list[str] | None = None) -> Config:
+    """Parse CLI flags and environment variables into a `Config`.
+
+    Flags win over environment variables for the help root and version.
+    S5K_DB_DIR is environment-only.
+
+    Args:
+        argv: Argument list to parse; None uses `sys.argv`.
+
+    Returns:
+        The resulting configuration.
+    """
     parser = build_parser()
     a = parser.parse_args(argv)
     if a.all and not a.build_only:
