@@ -20,18 +20,30 @@ MIN_VERSION = 31  # older help (v30 and below) is .chm only or out of scope
 
 @dataclass
 class VersionInfo:
-    version: str  # "v37"
-    root: Path  # the rs5000 folder
-    format: str  # "oxygen" | "legacy" | "unknown"
-    cached: bool = False  # help folder unreachable; served from the cached index
+    """One discovered help version.
+
+    Attributes:
+        version: Version label, e.g. "v37".
+        root: The rs5000 folder.
+        format: "oxygen", "legacy" or "unknown".
+        cached: True if the help folder is unreachable and the version is served
+            from the cached index.
+    """
+
+    version: str
+    root: Path
+    format: str
+    cached: bool = False
 
     @property
     def number(self) -> int:
+        """Major version number parsed from `version`, or -1 if it has none."""
         m = _VER.match(self.version)
         return int(m.group(1)) if m else -1
 
 
 def _format_of(root: Path) -> str:
+    """Classify a help root as "oxygen", "legacy" or "unknown"."""
     if is_oxygen_root(root):
         return "oxygen"
     if is_legacy_root(root):
@@ -40,13 +52,18 @@ def _format_of(root: Path) -> str:
 
 
 def _version_from_path(p: Path) -> str | None:
+    """Return the lowercased 'v<N>' path component closest to the end, if any."""
     for part in reversed(p.parts):
         if _VER.match(part):
             return part.lower()
     return None
 
 
-def _windows_probe_bases() -> list[Path]:
+def windows_probe_bases() -> list[Path]:
+    """Return default Studio 5000 install folders to probe on Windows.
+
+    Covers the Program Files (x86) and Program Files locations, deduplicated.
+    """
     # Default Studio 5000 install location (confirmed on Windows 11, v30-v37 under
     # Program Files (x86)). Both help trees live under this folder.
     # Set S5K_HELP_ROOT for non-default installs.
@@ -66,6 +83,7 @@ def _windows_probe_bases() -> list[Path]:
 
 
 def _scan_enu(enu: Path) -> list[VersionInfo]:
+    """Scan a `Logix Designer/ENU` folder for `v*/Bin/Help/ENU/rs5000`."""
     found: list[VersionInfo] = []
     pattern = os.path.join(glob.escape(str(enu)), "v*", "Bin", "Help", "ENU", "rs5000")
     for d in glob.glob(pattern):
@@ -99,6 +117,7 @@ def _scan_studio5000(base: Path) -> list[VersionInfo]:
 
 
 def _studio5000_base(root: Path) -> Path | None:
+    """Return the Studio 5000 install folder that `root` is or sits in, else None."""
     if (root / "Logix Designer").is_dir() or (root / "Help").is_dir():
         return root
     if root.name.lower() == "enu" and root.parent.name.lower() == "logix designer":
@@ -109,7 +128,15 @@ def _studio5000_base(root: Path) -> Path | None:
 
 
 def discover(cfg: Config) -> dict[str, VersionInfo]:
-    """Return {version: VersionInfo}. Empty when nothing is found."""
+    """Find help versions from the configured root, or the Windows defaults.
+
+    Args:
+        cfg: Configuration; `help_root` and `version` are used.
+
+    Returns:
+        Mapping of version label to `VersionInfo`, sorted by version number. Empty
+        when nothing is found.
+    """
     found: list[VersionInfo] = []
     if cfg.help_root:
         root = cfg.help_root
@@ -129,7 +156,7 @@ def discover(cfg: Config) -> dict[str, VersionInfo]:
                         if found:
                             break
     elif os.name == "nt":
-        for base in _windows_probe_bases():
+        for base in windows_probe_bases():
             found.extend(_scan_studio5000(base))
     return {v.version: v for v in sorted(found, key=lambda v: v.number)}
 
@@ -137,6 +164,18 @@ def discover(cfg: Config) -> dict[str, VersionInfo]:
 def default_version(
     versions: dict[str, VersionInfo], requested: str | None
 ) -> str | None:
+    """Pick the default version.
+
+    Prints a notice to stderr if a requested version is not found.
+
+    Args:
+        versions: Discovered versions.
+        requested: Requested version (any form `normalize_version` accepts), or None.
+
+    Returns:
+        The requested version if found, else the newest oxygen or legacy one, else
+        None.
+    """
     requested = normalize_version(requested)
     if requested and requested in versions:
         return requested

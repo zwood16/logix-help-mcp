@@ -1,12 +1,21 @@
-"""Oxygen WebHelp <article> -> Markdown, plus text helpers for FTS."""
+"""Oxygen WebHelp <article> -> Markdown, plus text helpers for FTS.
+
+The converter also handles legacy (v31-v36) pages when asked to. The text helpers
+(`clean_punct`, `expand_identifiers`, `query_tokens`, `is_stop`, `query_term`) are
+shared by index-time and query-time processing and must stay symmetric.
+"""
 
 from __future__ import annotations
 
 import posixpath
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 from selectolax.lexbor import LexborHTMLParser, LexborNode
+
+if TYPE_CHECKING:
+    from .sources.base import RawPage
 
 SKIP_TAGS = {
     "script",
@@ -71,11 +80,22 @@ _LEGACY_CODE = {"codeindent1", "codeindent2", "codeindent3"}
 
 
 def _cls(node: LexborNode) -> str:
+    """Return the node's class attribute, or an empty string."""
     return node.attributes.get("class") or ""
 
 
 def resolve_ref(page_path: str, href: str) -> str | None:
-    """Resolve a relative href to a help-root-relative path. None if not local."""
+    """Resolve a relative href to a help-root-relative path.
+
+    Args:
+        page_path: Help-root-relative path of the page containing the href.
+        href: Link or image target as written in the page.
+
+    Returns:
+        The resolved posix path (fragment and query removed, percent-decoding
+        applied), or `None` if the href is empty, a pure fragment, has a URL
+        scheme or resolves outside the help root.
+    """
     href = href.strip().replace("\\", "/")
     if not href or href.startswith("#") or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", href):
         return None
@@ -90,19 +110,43 @@ def resolve_ref(page_path: str, href: str) -> str | None:
 
 
 class _Converter:
-    def __init__(self, page_path: str, legacy: bool = False):
+    """Converts an HTML subtree to Markdown, collecting local page links.
+
+    Attributes:
+        page_path: Help-root-relative path of the page being converted.
+        legacy: Enables legacy (v31-v36) class handling.
+        links: Resolved paths of local pages linked from the converted content.
+    """
+
+    def __init__(self, page_path: str, legacy: bool = False) -> None:
+        """Create a converter for one page.
+
+        Args:
+            page_path: Help-root-relative path of the page, used to resolve
+                relative links and image paths.
+            legacy: Enable legacy (v31-v36) class handling.
+        """
         self.page_path = page_path
-        self.legacy = legacy  # enables legacy (v31-v36) class handling
+        self.legacy = legacy
         self.links: list[str] = []
 
     # ---------- inline ----------
     def inline(self, node: LexborNode) -> str:
+        """Convert the children of a node to inline Markdown.
+
+        Args:
+            node: Element whose children are converted.
+
+        Returns:
+            The inline Markdown text.
+        """
         out: list[str] = []
         for ch in node.iter(include_text=True):
             out.append(self._inline_node(ch))
         return "".join(out)
 
     def _inline_node(self, n: LexborNode) -> str:
+        """Convert one node (text, image, link, emphasis, code) to inline Markdown."""
         tag = n.tag
         if tag == "-text":
             return _WS.sub(" ", n.text_content or "")
@@ -157,18 +201,31 @@ class _Converter:
 
     @staticmethod
     def _tidy(text: str) -> str:
+        """Strip every line and the whole text."""
         lines = [ln.strip() for ln in text.split("\n")]
         return "\n".join(ln for ln in lines).strip()
 
     def _para(self, parts: list[LexborNode]) -> str:
+        """Join a run of inline nodes into one tidied paragraph."""
         return self._tidy("".join(self._inline_node(p) for p in parts))
 
     # ---------- blocks ----------
     def blocks(self, node: LexborNode) -> list[str]:
+        """Convert the children of a node to Markdown blocks.
+
+        Consecutive inline nodes are merged into one paragraph; skipped tags and
+        comments are dropped.
+
+        Args:
+            node: Element whose children are converted.
+
+        Returns:
+            One Markdown string per block.
+        """
         out: list[str] = []
         run: list[LexborNode] = []
 
-        def flush():
+        def flush() -> None:
             if run:
                 t = self._para(run)
                 if t:
@@ -193,6 +250,7 @@ class _Converter:
         return out
 
     def _block(self, n: LexborNode) -> list[str]:
+        """Convert one block-level element (paragraph, heading, list, table, ...)."""
         tag = n.tag
         cls = _cls(n)
         if tag == "p":
@@ -240,6 +298,7 @@ class _Converter:
         return self.blocks(n)
 
     def _note(self, n: LexborNode) -> list[str]:
+        """Convert a `div.note` into a blockquote, bolding its title."""
         title_node = n.css_first("span.note__title")
         title = self._tidy(self.inline(title_node)) if title_node else ""
         inner = self.blocks(n)
@@ -254,6 +313,7 @@ class _Converter:
 
     @staticmethod
     def _has_content(cell: LexborNode) -> bool:
+        """Tell whether a table cell has text or an image."""
         return bool(cell.text(strip=True)) or cell.css_first("img") is not None
 
     @staticmethod
@@ -295,6 +355,7 @@ class _Converter:
         return out
 
     def _legacy_note(self, rows: list[tuple[str, list[LexborNode]]]) -> list[str]:
+        """Convert note rows from `_legacy_note_rows` into blockquotes (one per row)."""
         result: list[str] = []
         for label, body in rows:
             inner: list[str] = []
@@ -313,6 +374,7 @@ class _Converter:
         return result
 
     def _list(self, n: LexborNode) -> str:
+        """Convert a `ul` or `ol` into a Markdown list with indented continuations."""
         lines: list[str] = []
         ordered = n.tag == "ol"
         i = 0
@@ -335,6 +397,7 @@ class _Converter:
     # ---------- tables ----------
     @staticmethod
     def _rows(table: LexborNode) -> list[tuple[LexborNode, bool]]:
+        """List a table's rows as (tr, in_thead) pairs."""
         rows: list[tuple[LexborNode, bool]] = []
         for ch in table.iter():
             if ch.tag in ("thead", "tbody", "tfoot"):
@@ -346,6 +409,7 @@ class _Converter:
         return rows
 
     def _cell_text(self, cell: LexborNode) -> str:
+        """Convert a cell to one line (blocks joined by `<br>`, pipes escaped)."""
         blks = self.blocks(cell)
         lines: list[str] = []
         for b in blks:
@@ -353,6 +417,14 @@ class _Converter:
         return "<br>".join(lines).replace("|", "\\|")
 
     def _table(self, table: LexborNode) -> str:
+        """Convert a table to a Markdown table.
+
+        Handles colspan and rowspan (capped at 50 and 200), drops empty rows and
+        uses the first row as the header. A caption becomes a bold line above.
+
+        Returns:
+            The Markdown table, or an empty string if it has no content.
+        """
         rows = self._rows(table)
         if not rows:
             return ""
@@ -415,6 +487,17 @@ class _Converter:
 def convert_article(
     article: LexborNode, page_path: str, legacy: bool = False
 ) -> tuple[str, list[str]]:
+    """Convert an HTML subtree to Markdown.
+
+    Args:
+        article: Root element to convert (the `<article>`, or `#content_section`
+            for legacy pages).
+        page_path: Help-root-relative path of the page, used to resolve links.
+        legacy: Enable legacy (v31-v36) class handling.
+
+    Returns:
+        The Markdown and the list of local page paths linked from it.
+    """
     conv = _Converter(page_path, legacy)
     blocks = conv.blocks(article)
     md = "\n\n".join(blocks)
@@ -423,12 +506,21 @@ def convert_article(
 
 
 def _meta(tree: LexborHTMLParser, name: str) -> str:
+    """Return the stripped content of `<meta name=...>`, or an empty string."""
     n = tree.css_first(f'meta[name="{name}"]')
     return (n.attributes.get("content") or "").strip() if n else ""
 
 
-def parse_html(html: str, fallback_path: str):
-    """Parse one Oxygen page. Returns a RawPage."""
+def parse_html(html: str, fallback_path: str) -> RawPage:
+    """Parse one Oxygen page.
+
+    Args:
+        html: Page source.
+        fallback_path: Path used when the page has no `wh-out-relpath` meta tag.
+
+    Returns:
+        The parsed page.
+    """
     from .sources.base import RawPage
 
     tree = LexborHTMLParser(html)
@@ -463,8 +555,16 @@ def parse_html(html: str, fallback_path: str):
     )
 
 
-def parse_legacy_html(html: str, path: str):
-    """Parse one legacy (v31-v36) page. Returns a RawPage."""
+def parse_legacy_html(html: str, path: str) -> RawPage:
+    """Parse one legacy (v31-v36) page.
+
+    Args:
+        html: Page source.
+        path: Help-root-relative path of the page.
+
+    Returns:
+        The parsed page, including the breadcrumb trail from the page header.
+    """
     from .sources.base import RawPage
 
     tree = LexborHTMLParser(html)
@@ -498,6 +598,15 @@ _TOKEN = re.compile(r"[\w.\-]+")
 
 
 def markdown_to_text(md: str) -> str:
+    """Strip Markdown syntax from page content to get plain text for FTS.
+
+    Args:
+        md: Page Markdown.
+
+    Returns:
+        Plain text with images removed, links reduced to their text, and
+        punctuation cleaned by `clean_punct`.
+    """
     t = _IMG.sub(" ", md)
     t = _LINK.sub(r"\1", t)
     t = re.sub(r"^\s*(?:#+\s+|>\s?|[-*]\s+|\d+\.\s+)", "", t, flags=re.M)
@@ -509,12 +618,29 @@ def markdown_to_text(md: str) -> str:
 def clean_punct(text: str) -> str:
     """Remove sentence-final '.', '-', '_' glued to words.
 
-    (The tokenchars setting would otherwise keep them.)"""
+    The tokenchars setting would otherwise keep them.
+
+    Args:
+        text: Text to clean.
+
+    Returns:
+        The text with trailing `.`, `-` and `_` removed from words.
+    """
     return _TRAIL.sub("", text)
 
 
 def expand_identifiers(text: str) -> str:
-    """Extra tokens so parts of Timer.DN, 1756-IF16, Axis_CIP_Drive are searchable."""
+    """Build extra tokens for Timer.DN, 1756-IF16, Axis_CIP_Drive parts.
+
+    This makes the parts of such identifiers searchable.
+
+    Args:
+        text: Text to scan for dotted, hyphenated or underscored identifiers.
+
+    Returns:
+        The sorted, unique lower-case parts joined by spaces (dotted parts also
+        appear with a leading `.`).
+    """
     extra: set[str] = set()
     for tok in _TOKEN.findall(text):
         tok = (
@@ -581,7 +707,15 @@ _STOP = set(
 
 
 def query_tokens(query: str) -> list[str]:
-    """Sanitised tokens safe to quote into an FTS5 query."""
+    """Split a query into sanitised tokens safe to quote into an FTS5 query.
+
+    Args:
+        query: Raw user query.
+
+    Returns:
+        The tokens, with leading and trailing `-`, `_` and `.` removed (a
+        leading `.` is kept).
+    """
     toks = []
     for raw in _TOKEN.findall(query):
         lead_dot = raw.startswith(".")
@@ -595,9 +729,16 @@ def query_tokens(query: str) -> list[str]:
 
 
 def is_stop(tok: str) -> bool:
-    """Common English words are dropped, except ALL-CAPS ones.
+    """Tell whether a token is a common English word that queries drop.
 
-    (FOR, AND, OR, NOT are mnemonics.)"""
+    ALL-CAPS tokens are never stop words (FOR, AND, OR, NOT are mnemonics).
+
+    Args:
+        tok: Query token.
+
+    Returns:
+        True if the token is a stop word.
+    """
     return tok.lower() in _STOP and not (tok.isupper() and len(tok) > 1)
 
 
@@ -643,17 +784,25 @@ _PLAIN_HYPHEN = re.compile(r"^[A-Za-z]+(?:-[A-Za-z]+)+$")
 
 
 def _q(t: str) -> str:
+    """Quote a token as an FTS5 string, removing embedded double quotes."""
     return f'"{t.replace('"', "")}"'
 
 
 def query_term(tok: str) -> tuple[str, str]:
-    """(original, expanded) FTS5 expressions for one query token from query_tokens().
+    """Build the (original, expanded) FTS5 expressions for one query token.
 
-    original matches the token as typed; a plain-word hyphenated token
-    ('program-scoped') also matches its parts, mirroring expand_identifiers at index
-    time. Catalog-style tokens ('1756-IF16') stay whole. expanded adds synonyms
-    (lower/mixed case only). Both are valid FTS5 and always parenthesised or
-    quoted."""
+    The original expression matches the token as typed; a plain-word hyphenated
+    token ('program-scoped') also matches its parts, mirroring expand_identifiers
+    at index time. Catalog-style tokens ('1756-IF16') stay whole. The expanded
+    expression adds synonyms (lower/mixed case only). Both are valid FTS5 and
+    always parenthesised or quoted.
+
+    Args:
+        tok: A token from `query_tokens`.
+
+    Returns:
+        The original and the expanded FTS5 expressions.
+    """
     if tok.isupper() and len(tok) > 1:
         return _q(tok), _q(tok)
     orig = _q(tok)
