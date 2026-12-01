@@ -1,6 +1,6 @@
 """Smoke test: start the server over stdio, list tools, call a few of them.
 
-Starts `python -m studio5000_docs_mcp.server` as a stdio subprocess with the
+Starts `python -m logix_help_mcp.server` as a stdio subprocess with the
 current environment, prints the server info and tool list, then calls each tool
 and prints the first 600 characters of the result. It also checks that a bad
 `get_image` path and an unknown `get_page` id come back with `is_error=True`.
@@ -27,7 +27,7 @@ async def main() -> int:
     """
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "studio5000_docs_mcp.server"],
+        args=["-m", "logix_help_mcp.server"],
         env=dict(os.environ),
     )
     async with stdio_client(params) as (r, w), ClientSession(r, w) as s:

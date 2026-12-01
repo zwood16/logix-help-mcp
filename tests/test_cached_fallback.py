@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from studio5000_docs_mcp import discovery
-from studio5000_docs_mcp.config import Config
-from studio5000_docs_mcp.index import IndexManager
+from logix_help_mcp import discovery
+from logix_help_mcp.config import Config
+from logix_help_mcp.index import IndexManager
 
 
 def testwindows_probe_bases_fall_back_without_env(monkeypatch):

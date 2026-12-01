@@ -1,12 +1,9 @@
 [project]
-name = "studio5000-docs-mcp"
-version = "1.0.0"
-description = "MCP server that indexes the Studio 5000 Logix Designer v37 help (Oxygen WebHelp) into SQLite FTS5 and exposes search and read tools"
+name = "logix-help-mcp"
+version = "1.0.1"
+description = "MCP server that indexes the Studio 5000 Logix Designer help into SQLite FTS5 and exposes search and read tools"
 readme = "README.md"
-authors = [
-    { name = "Zac Wood", email = "zwood@a-i-corp.com" }
-]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 dependencies = [
     "mcp>=2.3",
     "platformdirs>=4.14.5",
@@ -14,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-studio5000-docs-mcp = "studio5000_docs_mcp:main"
+logix-help-mcp = "logix_help_mcp:main"
 
 [build-system]
 requires = ["uv_build>=0.12.14,<0.13.0"]

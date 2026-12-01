@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from studio5000_docs_mcp.config import Config
-from studio5000_docs_mcp.discovery import default_version, discover
-from studio5000_docs_mcp.index import IndexManager
+from logix_help_mcp.config import Config
+from logix_help_mcp.discovery import default_version, discover
+from logix_help_mcp.index import IndexManager
 
 
 def _config(db_dir: Path | None = None) -> Config:
@@ -44,7 +44,7 @@ def legacy_index(manager):
 
 @pytest.fixture(scope="session")
 def tools(manager):
-    from studio5000_docs_mcp import server
+    from logix_help_mcp import server
 
     server.set_manager(manager)
     return server

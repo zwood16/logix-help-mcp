@@ -7,9 +7,9 @@ from conftest import _page
 from mcp.server.mcpserver import Image
 from mcp.server.mcpserver.exceptions import ToolError
 
-from studio5000_docs_mcp import server
-from studio5000_docs_mcp.config import Config
-from studio5000_docs_mcp.index import MNEMONIC_RENAMES_V36, IndexManager
+from logix_help_mcp import server
+from logix_help_mcp.config import Config
+from logix_help_mcp.index import MNEMONIC_RENAMES_V36, IndexManager
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="

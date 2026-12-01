@@ -11,10 +11,10 @@ import sqlite3
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from studio5000_docs_mcp import index as index_mod
-from studio5000_docs_mcp.config import Config
-from studio5000_docs_mcp.index import IndexManager, build_index
-from studio5000_docs_mcp.sources.oxygen import OxygenSource
+from logix_help_mcp import index as index_mod
+from logix_help_mcp.config import Config
+from logix_help_mcp.index import IndexManager, build_index
+from logix_help_mcp.sources.oxygen import OxygenSource
 
 
 @pytest.fixture()
@@ -196,7 +196,7 @@ def test_failed_retry_propagates(synthetic_root, tmp_path, monkeypatch):
 
 @pytest.fixture()
 def server_tools(synthetic_root, tmp_path):
-    from studio5000_docs_mcp import server
+    from logix_help_mcp import server
 
     m = IndexManager(Config(help_root=synthetic_root, db_dir=tmp_path / "db"))
     m.build("v99")
@@ -226,7 +226,7 @@ def test_tool_zero_results_is_normal_text(server_tools):
 
 
 def test_tool_no_manager_versions_raises(tmp_path):
-    from studio5000_docs_mcp import server
+    from logix_help_mcp import server
 
     server.set_manager(
         IndexManager(Config(help_root=tmp_path / "empty", db_dir=tmp_path / "db"))

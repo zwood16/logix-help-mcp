@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-MCP server that indexes the Studio 5000 Logix Designer help (v31–v36 legacy flat-HTM, v37 Oxygen WebHelp) into one local SQLite FTS5 database per version and exposes search/read tools. Python 3.14, uv, official `mcp` SDK v2 (`MCPServer`).
+MCP server that indexes the Studio 5000 Logix Designer help (v31–v36 legacy flat-HTM, v37 Oxygen WebHelp) into one local SQLite FTS5 database per version and exposes search/read tools. Python 3.12+, uv, official `mcp` SDK v2 (`MCPServer`).
 
 ## Commands
 
@@ -11,11 +11,11 @@ uv run pytest -m "not integration" -q              # offline unit tests only (sy
 uv run pytest -s                                   # full suite; -s prints per-query eval results
 uv run pytest tests/test_index.py::test_name       # single test
 uv run pytest tests/test_eval.py -s                # retrieval eval only (hit@3 and MRR@10 over eval.yaml, eval_holdout.yaml and eval_v36.yaml)
-uv run studio5000-docs-mcp --build-only --force-rebuild   # rebuild index, print stats and timing
-uv run studio5000-docs-mcp --build-only --all            # build every discovered version, one line each
+uv run logix-help-mcp --build-only --force-rebuild   # rebuild index, print stats and timing
+uv run logix-help-mcp --build-only --all            # build every discovered version, one line each
 uv run python scripts/smoke_stdio.py               # start server over stdio, list and call every tool
 uv run python scripts/bench.py [--holdout] [--json PATH]   # benchmark build/warm start/size/eval/latency/footprint (needs S5K_HELP_ROOT)
-uv run studio5000-docs-mcp                         # run the server (stdio)
+uv run logix-help-mcp                         # run the server (stdio)
 ```
 
 Offline tests need nothing. Integration tests (marker `integration`: tests using the `manager`/`index`/`tools` fixtures, plus `tests/test_eval.py`) and real builds need a help install: set `S5K_HELP_ROOT` to the `Studio 5000` install folder, the `Logix Designer/ENU` folder or one `rs5000` folder; when it is unset or not found the integration tests skip (there is no fallback path). On the author's Linux box the whole `Studio 5000` install folder is a read-only share at `/mnt/studio5000` (v33–v37: `Logix Designer/ENU/v*/Bin/Help/ENU/rs5000`; v31–v32: `Help/ENU/v*/rs5000`). The v36 eval needs v36 to be discovered. Never write into the help folder. Offline fixtures are made-up content (`tests/fixtures/`, `synthetic_root` in `tests/conftest.py`), never Rockwell text.

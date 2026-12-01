@@ -1,10 +1,12 @@
-# studio5000-docs-mcp
+# logix-help-mcp
 
 MCP server that lets agents (Claude Code, VS Code Chat, etc.) search and read the Studio 5000 Logix Designer help: instructions, fault codes, module configuration, dialogs, etc.
 
 It indexes the help that ships with Logix Designer **v31–v37+** into a local SQLite FTS5 database, one per version (BM25 ranking, title/mnemonic/keyword boosting, clean Markdown per page with tables preserved).
 
 Each user builds the index locally from their own licensed install. No Rockwell content is stored in this repository.
+
+This project is not affiliated with, endorsed by or sponsored by Rockwell Automation. Studio 5000, Logix Designer and related names are trademarks of Rockwell Automation, Inc.
 
 > [!NOTE]
 > Versions older than v31 are currently unsupported as they use a different format for the help docs
@@ -19,40 +21,40 @@ Each user builds the index locally from their own licensed install. No Rockwell 
 
 ## Install
 
-[uv](https://docs.astral.sh/uv/getting-started/installation/) is strongly recommended. It downloads Python 3.14 automatically if you don't have it.
+[uv](https://docs.astral.sh/uv/getting-started/installation/) is strongly recommended. It downloads a compatible Python (3.12 or newer) automatically if you don't have one.
 
 ### Option 1: release wheel (no clone)
 
-Each GitHub release has a Python wheel attached. Copy its URL from the [releases](https://github.com/zwood16/studio5000-docs-mcp/releases) page. The examples below use v1.0.0.
+Each GitHub release has a Python wheel attached. Copy its URL from the [releases](https://github.com/zwood16/logix-help-mcp/releases) page. The examples below use v1.0.0.
 
 **Run it with `uvx`.** This is the simplest way. uv downloads the wheel and its dependencies into its cache on first use and reuses them after that:
 
 ```
-uvx --from https://github.com/zwood16/studio5000-docs-mcp/releases/download/v1.0.0/studio5000_docs_mcp-1.0.0-py3-none-any.whl studio5000-docs-mcp --help
+uvx --from https://github.com/zwood16/logix-help-mcp/releases/download/v1.0.0/logix_help_mcp-1.0.0-py3-none-any.whl logix-help-mcp --help
 ```
 
-**Or install it as a tool.** This puts `studio5000-docs-mcp` on your PATH, and starts don't need the network:
+**Or install it as a tool.** This puts `logix-help-mcp` on your PATH, and starts don't need the network:
 
 ```
-uv tool install https://github.com/zwood16/studio5000-docs-mcp/releases/download/v1.0.0/studio5000_docs_mcp-1.0.0-py3-none-any.whl
-studio5000-docs-mcp --help
+uv tool install https://github.com/zwood16/logix-help-mcp/releases/download/v1.0.0/logix_help_mcp-1.0.0-py3-none-any.whl
+logix-help-mcp --help
 ```
 
-To upgrade, run `uv tool install --force <new wheel URL>`. To remove, run `uv tool uninstall studio5000-docs-mcp`.
+To upgrade, run `uv tool install --force <new wheel URL>`. To remove, run `uv tool uninstall logix-help-mcp`.
 
 ### Option 2: from source
 
 ```
-git clone https://github.com/zwood16/studio5000-docs-mcp
-cd studio5000-docs-mcp
-uv run studio5000-docs-mcp --help
+git clone https://github.com/zwood16/logix-help-mcp
+cd logix-help-mcp
+uv run logix-help-mcp --help
 ```
 
-To run the latest unreleased code without cloning, use `uvx --from git+https://github.com/zwood16/studio5000-docs-mcp studio5000-docs-mcp`.
+To run the latest unreleased code without cloning, use `uvx --from git+https://github.com/zwood16/logix-help-mcp logix-help-mcp`.
 
 ### Prebuild the indexes (optional)
 
-To build every version's index before first use, run the tool with `--build-only --all`, e.g. `studio5000-docs-mcp --build-only --all` after `uv tool install`. Otherwise each index is built the first time it's needed (see [First start](#first-start)).
+To build every version's index before first use, run the tool with `--build-only --all`, e.g. `logix-help-mcp --build-only --all` after `uv tool install`. Otherwise each index is built the first time it's needed (see [First start](#first-start)).
 
 ## Register the MCP Server
 
@@ -65,19 +67,19 @@ Use the command that matches how you installed the tool. `-s user` registers the
 With `uvx` and the release wheel:
 
 ```
-claude mcp add -s user s5k-help -e S5K_HELP_ROOT="/path/to/Studio 5000" -- uvx --from https://github.com/zwood16/studio5000-docs-mcp/releases/download/v1.0.0/studio5000_docs_mcp-1.0.0-py3-none-any.whl studio5000-docs-mcp
+claude mcp add -s user s5k-help -e S5K_HELP_ROOT="/path/to/Studio 5000" -- uvx --from https://github.com/zwood16/logix-help-mcp/releases/download/v1.0.0/logix_help_mcp-1.0.0-py3-none-any.whl logix-help-mcp
 ```
 
 With `uv tool install`:
 
 ```
-claude mcp add -s user s5k-help -e S5K_HELP_ROOT="/path/to/Studio 5000" -- studio5000-docs-mcp
+claude mcp add -s user s5k-help -e S5K_HELP_ROOT="/path/to/Studio 5000" -- logix-help-mcp
 ```
 
 From a clone of the repository:
 
 ```
-claude mcp add -s user s5k-help -e S5K_HELP_ROOT="/path/to/Studio 5000" -- uv --directory <path-to-this-repo> run studio5000-docs-mcp
+claude mcp add -s user s5k-help -e S5K_HELP_ROOT="/path/to/Studio 5000" -- uv --directory <path-to-this-repo> run logix-help-mcp
 ```
 
 ### Other MCP clients
@@ -92,8 +94,8 @@ Other clients (e.g. VS Code `.vscode/mcp.json`) need the same command, arguments
             "command": "uvx",
             "args": [
                 "--from",
-                "https://github.com/zwood16/studio5000-docs-mcp/releases/download/v1.0.0/studio5000_docs_mcp-1.0.0-py3-none-any.whl",
-                "studio5000-docs-mcp"
+                "https://github.com/zwood16/logix-help-mcp/releases/download/v1.0.0/logix_help_mcp-1.0.0-py3-none-any.whl",
+                "logix-help-mcp"
             ],
             "env": { "S5K_HELP_ROOT": "/path/to/Studio 5000" }
         }
@@ -101,7 +103,7 @@ Other clients (e.g. VS Code `.vscode/mcp.json`) need the same command, arguments
 }
 ```
 
-With `uv tool install`, use `"command": "studio5000-docs-mcp"` and no `args`.
+With `uv tool install`, use `"command": "logix-help-mcp"` and no `args`.
 
 ## First start
 
@@ -113,7 +115,7 @@ The first start builds the default (newest) version's index in the background. T
 | --------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `S5K_HELP_ROOT` | `--root`                             | The `Studio 5000` install folder, the `Logix Designer/ENU` folder, or one `rs5000` help folder. Folders are scanned for `Logix Designer/ENU/v*/Bin/Help/ENU/rs5000` (v33+) and `Help/ENU/v*/rs5000` (v31, v32). |
 | `S5K_VERSION`   | `--version`                          | Default version, e.g. `v37` (default: the newest version found; a requested version that is not found falls back to it with a warning).                                                                         |
-| `S5K_DB_DIR`    |                                      | Where index databases are stored (default: user cache dir for `studio5000-docs-mcp`).                                                                                                                           |
+| `S5K_DB_DIR`    |                                      | Where index databases are stored (default: user cache dir for `logix-help-mcp`).                                                                                                                           |
 |                 | `--force-rebuild`                    | Rebuild even if the cache is fresh.                                                                                                                                                                             |
 |                 | `--transport stdio\|streamable-http` | Default `stdio`.                                                                                                                                                                                                |
 |                 | `--build-only`                       | Build the index, print statistics and timing, exit.                                                                                                                                                             |
@@ -131,7 +133,7 @@ The index is one SQLite file per version. It is rebuilt when the help folder's H
 - Discovery: `Logix Designer/ENU/v*/Bin/Help/ENU/rs5000` (v33+) and `Help/ENU/v*/rs5000` (v31, v32) under the `Studio 5000` install folder.
 - The default is the newest version found. Every tool takes an optional `version`: `'v33'` or a project revision such as `'33.01'`.
 - Page and TOC node ids from a non-default version are prefixed (`v33:14742.htm`) and are accepted back as-is, so a prefixed id selects its version.
-- Non-default versions build on first use (a few seconds each) and are cached. `uv run studio5000-docs-mcp --build-only --all` prebuilds all of them.
+- Non-default versions build on first use (a few seconds each) and are cached. `uv run logix-help-mcp --build-only --all` prebuilds all of them.
 - `list_versions` flags versions whose help content is identical to an earlier one (e.g. `same help content as v33`).
 
 ## Tools

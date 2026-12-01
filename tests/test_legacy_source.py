@@ -2,10 +2,10 @@
 
 import os
 
-from studio5000_docs_mcp.config import Config
-from studio5000_docs_mcp.discovery import discover
-from studio5000_docs_mcp.index import IndexManager
-from studio5000_docs_mcp.sources.legacy import LegacySource, is_legacy_root
+from logix_help_mcp.config import Config
+from logix_help_mcp.discovery import discover
+from logix_help_mcp.index import IndexManager
+from logix_help_mcp.sources.legacy import LegacySource, is_legacy_root
 
 
 def test_is_legacy_root(legacy_root, synthetic_root):

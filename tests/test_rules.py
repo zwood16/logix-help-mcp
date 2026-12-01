@@ -1,6 +1,6 @@
 import pytest
 
-from studio5000_docs_mcp.index import classify, extract_mnemonics, section_of
+from logix_help_mcp.index import classify, extract_mnemonics, section_of
 
 CLINSET = "help/clinset/x/y.html"
 

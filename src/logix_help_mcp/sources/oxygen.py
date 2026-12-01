@@ -232,7 +232,7 @@ class OxygenSource:
             if topic.get("tocID") and f.exists():
                 try:
                     data = _load_js_object(f)
-                except ValueError, OSError:
+                except (ValueError, OSError):
                     return None
                 for v in data.values():
                     if isinstance(v, dict) and "topics" in v:

@@ -1,7 +1,7 @@
 """Benchmark for comparing search backends.
 
-Depends only on: studio5000_docs_mcp.config.Config and
-studio5000_docs_mcp.index.IndexManager (.default, .build(version, force), and
+Depends only on: logix_help_mcp.config.Config and
+logix_help_mcp.index.IndexManager (.default, .build(version, force), and
 Index.search(query, kind, section, limit) -> list of dicts with "path").
 
 Usage:
@@ -51,11 +51,11 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from studio5000_docs_mcp.config import Config
-from studio5000_docs_mcp.index import IndexManager
+from logix_help_mcp.config import Config
+from logix_help_mcp.index import IndexManager
 
 if TYPE_CHECKING:
-    from studio5000_docs_mcp.index import Index
+    from logix_help_mcp.index import Index
 
 TESTS = Path(__file__).resolve().parent.parent / "tests"
 SETS = {"eval": "eval.yaml", "holdout": "eval_holdout.yaml"}

@@ -71,7 +71,7 @@ INSTRUCTIONS = (
     " tool says the index is still building.\n"
 )
 
-mcp = MCPServer("studio5000-docs", instructions=INSTRUCTIONS)
+mcp = MCPServer("logix-help", instructions=INSTRUCTIONS)
 
 _manager: IndexManager | None = None
 
@@ -792,7 +792,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(_build_all(m) if cfg.build_all else _build_only(m))
     if not m.versions:
         print(
-            "studio5000-docs-mcp: no help folders found (set S5K_HELP_ROOT); "
+            "logix-help-mcp: no help folders found (set S5K_HELP_ROOT); "
             "tools will report this.",
             file=sys.stderr,
         )

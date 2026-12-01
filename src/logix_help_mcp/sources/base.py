@@ -85,7 +85,7 @@ def parallel_map_pages(
                     if page is not None:
                         yield page
             return
-        except OSError, ImportError, PermissionError:
+        except (OSError, ImportError, PermissionError):
             if done:
                 raise
     for rel in files:

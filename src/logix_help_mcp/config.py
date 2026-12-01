@@ -10,7 +10,7 @@ from pathlib import Path
 
 from platformdirs import user_cache_dir
 
-APP_NAME = "studio5000-docs-mcp"
+APP_NAME = "logix-help-mcp"
 
 
 @dataclass

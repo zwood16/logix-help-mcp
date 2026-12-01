@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from studio5000_docs_mcp.extract import parse_legacy_html
+from logix_help_mcp.extract import parse_legacy_html
 
 FIXTURE = Path(__file__).parent / "fixtures" / "legacy_page.htm"
 

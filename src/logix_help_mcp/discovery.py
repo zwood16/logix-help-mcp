@@ -181,7 +181,7 @@ def default_version(
         return requested
     if requested:
         print(
-            f"studio5000-docs-mcp: requested version {requested!r} not found; "
+            f"logix-help-mcp: requested version {requested!r} not found; "
             "using the newest available version.",
             file=sys.stderr,
         )

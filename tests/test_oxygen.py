@@ -1,4 +1,4 @@
-from studio5000_docs_mcp.sources.oxygen import OxygenSource, is_oxygen_root
+from logix_help_mcp.sources.oxygen import OxygenSource, is_oxygen_root
 
 
 def test_is_oxygen_root(synthetic_root, tmp_path):
