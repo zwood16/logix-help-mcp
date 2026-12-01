@@ -4,8 +4,8 @@ import re
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from studio5000_docs_mcp.extract import expand_identifiers, query_tokens
-from studio5000_docs_mcp.index import extract_mnemonics
+from logix_help_mcp.extract import expand_identifiers, query_tokens
+from logix_help_mcp.index import extract_mnemonics
 
 TON = "help/clinset/timer-counter/timer-on-delay--ton-.html"
 

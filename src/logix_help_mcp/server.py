@@ -8,13 +8,18 @@ import json
 import re
 import sys
 import time
-from typing import Literal
+from collections.abc import Callable, Coroutine
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .config import Config, load_config, normalize_version
-from .index import Index, IndexManager, IndexNotReady
+from .index import MNEMONIC_RENAMES_V36, Index, IndexManager, IndexNotReady
+
+if TYPE_CHECKING:
+    import sqlite3
 
 INSTRUCTIONS = (
     "Studio 5000 Logix Designer help (Rockwell), one searchable index per"
@@ -36,9 +41,13 @@ INSTRUCTIONS = (
     " need 2-5 page reads). Follow [text](page:<page_id>) links in page Markdown"
     " with get_page.\n"
     "4. When the user names an instruction mnemonic (TON, MAOC, GSV, SSV, ...),"
-    " prefer get_instruction.\n"
+    " prefer get_instruction. It also resolves the names Logix Designer v36"
+    " renamed (e.g. MOV/MOVE, LEQ/LE, SQR/SQRT) in either direction.\n"
     "5. get_page_by_help_id resolves numeric or named context-help IDs."
     " browse_toc and get_breadcrumb explore structure.\n"
+    "6. Image paths in page Markdown (![alt](path)) are help-root-relative. Use"
+    " get_image to view a graphic; ladder/FBD diagrams often show operand labels"
+    " and pin names.\n"
     "\n"
     "VERSIONS\n"
     "- Help content differs between Logix Designer versions (instructions,"
@@ -62,12 +71,17 @@ INSTRUCTIONS = (
     " tool says the index is still building.\n"
 )
 
-mcp = MCPServer("studio5000-docs", instructions=INSTRUCTIONS)
+mcp = MCPServer("logix-help", instructions=INSTRUCTIONS)
 
 _manager: IndexManager | None = None
 
 
 def set_manager(m: IndexManager) -> None:
+    """Set the module-level `IndexManager` that all tools read from.
+
+    Args:
+        m: The manager to use.
+    """
     global _manager
     _manager = m
 
@@ -77,7 +91,18 @@ _QLINK_RE = re.compile(r"\]\(page:(?!v\d+(?:\.\d+)?:)([^)]+)\)", re.I)
 
 
 def _split_ref(ref: str | None, version: str | None) -> tuple[str | None, str | None]:
-    """Split a version-qualified id ('v33:14742.htm') into (version, id)."""
+    """Split a version-qualified id ('v33:14742.htm') into (version, id).
+
+    Args:
+        ref: Possibly version-prefixed id or path.
+        version: Explicit version argument from the caller.
+
+    Returns:
+        (version, id). Without a prefix this is `(version, ref)` unchanged.
+
+    Raises:
+        ToolError: If the prefix conflicts with an explicit `version`.
+    """
     m = _REF_RE.match((ref or "").strip())
     if not m:
         return version, ref
@@ -92,10 +117,12 @@ def _split_ref(ref: str | None, version: str | None) -> tuple[str | None, str | 
 
 
 def _is_default(idx: Index) -> bool:
+    """Return True if `idx` is the default version (or no manager is set)."""
     return _manager is None or idx.version == _manager.default
 
 
 def _not_default(idx: Index) -> str:
+    """Return " (not the default vNN)" for a non-default version, else ""."""
     if _is_default(idx) or not _manager or not _manager.default:
         return ""
     return f" (not the default {_manager.default})"
@@ -116,14 +143,33 @@ def _qmd(idx: Index, md: str) -> str:
 
 
 def _index(version: str | None) -> Index:
+    """Return the `Index` for `version` (None for the default).
+
+    Raises:
+        RuntimeError: If the server has no manager yet.
+    """
     if _manager is None:
         raise RuntimeError("server not initialised")
     return _manager.get(version)
 
 
-def _guard(fn):
+def _guard[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """Convert expected errors in a tool into `ToolError`.
+
+    ValueError, IndexNotReady, RuntimeError and KeyError are re-raised as
+    `ToolError` with the first exception arg as the message; `ToolError` passes
+    through. `functools.wraps` keeps the signature and docstring the MCP SDK
+    introspects.
+
+    Args:
+        fn: The sync tool function to wrap.
+
+    Returns:
+        The wrapped function with the same signature.
+    """
+
     @functools.wraps(fn)
-    def wrapper(*a, **kw):
+    def wrapper(*a: P.args, **kw: P.kwargs) -> R:
         try:
             return fn(*a, **kw)
         except ToolError:
@@ -134,13 +180,27 @@ def _guard(fn):
     return wrapper
 
 
-def _crumb(row) -> str:
+def _crumb(row: sqlite3.Row) -> str:
+    """Return the page row's breadcrumb, or "(top level)" if empty."""
     return row["breadcrumb"] or "(top level)"
 
 
 def _page_text(
-    idx: Index, row, offset: int, max_chars: int, with_links: bool = True
+    idx: Index, row: sqlite3.Row, offset: int, max_chars: int, with_links: bool = True
 ) -> str:
+    """Format a page row as a header block plus a slice of its Markdown.
+
+    Args:
+        idx: Index the row came from (used for version qualification).
+        row: Page row.
+        offset: Start offset into the stored Markdown; clamped to >= 0.
+        max_chars: Slice length; clamped to 500-100000.
+        with_links: Append the outgoing-links list when `offset` is 0.
+
+    Returns:
+        Header, Markdown slice, optional outgoing links and a truncation or
+        end-of-page hint.
+    """
     md: str = row["markdown"]
     offset = max(0, int(offset))
     max_chars = max(500, min(int(max_chars), 100000))
@@ -196,12 +256,21 @@ def search_help(
     Returns page_id, title, kind, breadcrumb and a short snippet per hit.
 
     Snippets are NOT page content: call get_page with a page_id to read the page.
-    kind: instruction | fault | module | dialog | command | concept.
-    section: e.g. 'clinset' (instruction set), 'rs5000' (IDE), 'modules' (I/O
-    modules), 'common-content'.
-    version: e.g. 'v33' or a project revision like '33.01'; omit for the default
-    (newest). IDs returned from a non-default version carry a 'v33:' prefix and
-    can be passed back as-is.
+    IDs returned from a non-default version carry a 'v33:' prefix and can be
+    passed back as-is.
+
+    Args:
+        query: Search text: keywords, a mnemonic or an identifier.
+        version: e.g. 'v33' or a project revision like '33.01'; omit for the
+            default (newest).
+        section: Restrict to a section, e.g. 'clinset' (instruction set), 'rs5000'
+            (IDE), 'modules' (I/O modules), 'common-content'.
+        kind: Restrict to one of instruction | fault | module | dialog | command |
+            concept.
+        limit: Maximum number of hits.
+
+    Returns:
+        A numbered list of hits, or a "No results" message.
     """
     idx = _index(version)
     if kind and kind not in (
@@ -246,11 +315,19 @@ def get_page(
 
     page_id may be a page_id (e.g. ait_455128) or a help-root-relative path.
 
-    Long pages are paginated: pass the offset from the 'next offset' hint to
-    continue. max_chars is clamped to 500-100000.
-    version: e.g. 'v33' or a project revision like '33.01'; omit for the default
-    (newest). IDs returned from a non-default version carry a 'v33:' prefix and
-    can be passed back as-is.
+    Long pages are paginated: pass the offset from the 'Call get_page again with
+    offset=N' hint to continue. IDs returned from a non-default version carry
+    a 'v33:' prefix and can be passed back as-is.
+
+    Args:
+        page_id: A page_id (e.g. ait_455128) or help-root-relative path.
+        version: e.g. 'v33' or a project revision like '33.01'; omit for the
+            default (newest).
+        offset: Character offset into the page Markdown to start from.
+        max_chars: Maximum characters to return; clamped to 500-100000.
+
+    Returns:
+        Page header, Markdown, outgoing links (at offset 0) and a truncation hint.
     """
     version, ref = _split_ref(page_id, version)
     idx = _index(version)
@@ -263,16 +340,45 @@ def get_page(
 
 
 @_guard
-def get_instruction(mnemonic: str, version: str | None = None) -> str:
+def get_instruction(
+    mnemonic: str, version: str | None = None, offset: int = 0, max_chars: int = 20000
+) -> str:
     """Look up an instruction page directly by mnemonic, e.g. TON, MAOC, GSV, SSV.
 
-    Prefers the instruction-set (clinset) section.
-    version: e.g. 'v33' or a project revision like '33.01'; omit for the default
-    (newest). IDs returned from a non-default version carry a 'v33:' prefix and
-    can be passed back as-is.
+    Prefers the instruction-set (clinset) section. Names that Logix Designer v36
+    renamed (e.g. MOV/MOVE, LEQ/LE) are resolved in either direction.
+    Long pages are paginated: pass the offset from the 'Call get_page again with
+    offset=N' hint to continue. IDs returned from a non-default version carry
+    a 'v33:' prefix and can be passed back as-is.
+
+    Args:
+        mnemonic: Instruction mnemonic, e.g. TON.
+        version: e.g. 'v33' or a project revision like '33.01'; omit for the
+            default (newest).
+        offset: Character offset into the page Markdown to start from.
+        max_chars: Maximum characters to return; clamped to 500-100000.
+
+    Returns:
+        The instruction page text (plus other pages sharing the mnemonic), or the
+        closest instruction pages if there is no exact match.
     """
     idx = _index(version)
     rows = idx.instruction(mnemonic)
+    note = ""
+    if not rows:
+        key = mnemonic.strip().upper()
+        inverse = {new: old for old, new in MNEMONIC_RENAMES_V36.items()}
+        if key in MNEMONIC_RENAMES_V36:
+            alias = MNEMONIC_RENAMES_V36[key]
+            how = f"{key} was renamed {alias} in Logix Designer v36"
+        elif key in inverse:
+            alias = inverse[key]
+            how = f"{key} was named {alias} before Logix Designer v36"
+        else:
+            alias = ""
+        rows = idx.instruction(alias) if alias else []
+        if rows:
+            note = f"Note: {how}; showing {alias} from {idx.version}.\n\n"
     if not rows:
         res = idx.search(mnemonic, kind="instruction", limit=5)
         if not res:
@@ -287,8 +393,8 @@ def get_instruction(mnemonic: str, version: str | None = None) -> str:
         ]
         return "\n".join(lines)
     best = rows[0]
-    out = _page_text(idx, best, 0, 20000)
-    if len(rows) > 1:
+    out = note + _page_text(idx, best, offset, max_chars)
+    if len(rows) > 1 and int(offset) <= 0:
         out += "\n\n---\nOther pages with this mnemonic:\n" + "\n".join(
             f"- {r['title']}  (page_id: {_qid(idx, r['id'])})  {r['breadcrumb']}"
             for r in rows[1:11]
@@ -296,14 +402,98 @@ def get_instruction(mnemonic: str, version: str | None = None) -> str:
     return out
 
 
+_IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg"}
+_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+
+@_guard
+def get_image(path: str, version: str | None = None) -> Image | str:
+    """Get a graphic from the help folder, e.g. a ladder or FBD diagram.
+
+    path is the help-root-relative path exactly as it appears in page Markdown
+    ![alt](path), optionally version-qualified ('v33:graphics/x.png').
+    Allowed: png, jpg, gif, bmp, svg (svg is returned as text); max 5 MB.
+    Images are read from the help folder, which must be reachable.
+
+    Args:
+        path: Help-root-relative image path, optionally version-qualified.
+        version: e.g. 'v33' or a project revision like '33.01'; omit for the
+            default (newest).
+
+    Returns:
+        The image, or the SVG source as text.
+    """
+    version, ref = _split_ref(path, version)
+    idx = _index(version)
+    ref = (ref or "").strip().replace("\\", "/")
+    if not ref or ref.startswith("/") or re.match(r"^[A-Za-z]:", ref):
+        raise ToolError(f"Image path {path!r} must be relative to the help root.")
+    if Path(ref).suffix.lower() not in _IMAGE_TYPES:
+        raise ToolError(
+            f"Unsupported image type {Path(ref).suffix!r}; allowed: "
+            + ", ".join(sorted(_IMAGE_TYPES))
+        )
+    assert _manager is not None
+    root = _manager.versions[idx.version].root
+    try:
+        root = Path(root).resolve()
+        reachable = root.is_dir()
+    except OSError:
+        reachable = False
+    if not reachable:
+        raise ToolError("Images are read from the help folder, which is not reachable.")
+    try:
+        target = (root / ref).resolve()
+        if not target.is_relative_to(root):
+            raise ToolError(f"Image path {path!r} is outside the help folder.")
+        if not target.is_file():
+            # case-insensitive match within the same directory
+            low = target.name.lower()
+            hits = (
+                [c for c in target.parent.iterdir() if c.name.lower() == low]
+                if target.parent.is_dir()
+                else []
+            )
+            hits = [c for c in hits if c.is_file()]
+            if not hits:
+                raise ToolError(f"No image {path!r} in {idx.version}.")
+            target = hits[0].resolve()
+            if not target.is_relative_to(root):
+                raise ToolError(f"Image path {path!r} is outside the help folder.")
+        size = target.stat().st_size
+        if size > _IMAGE_MAX_BYTES:
+            raise ToolError(
+                f"Image {path!r} is {size} bytes; the limit is {_IMAGE_MAX_BYTES}."
+            )
+        if target.suffix.lower() == ".svg":
+            return target.read_text(encoding="utf-8", errors="replace")
+        return Image(data=target.read_bytes(), format=_image_format(target))
+    except OSError as e:
+        raise ToolError(f"Could not read image {path!r}: {e.strerror or e}") from e
+
+
+def _image_format(p: Path) -> str:
+    """Return the image format name for `p` from its extension ('jpg' -> 'jpeg')."""
+    ext = p.suffix.lower().lstrip(".")
+    return "jpeg" if ext == "jpg" else ext
+
+
 @_guard
 def get_page_by_help_id(help_id: str, version: str | None = None) -> str:
     """Look up the page for an F1 / context help ID.
 
     The ID is numeric like 131173, or named like about_the_status_bar.
-    version: e.g. 'v33' or a project revision like '33.01'; omit for the default
-    (newest). IDs returned from a non-default version carry a 'v33:' prefix and
-    can be passed back as-is.
+    IDs returned from a non-default version carry a 'v33:' prefix and can be
+    passed back as-is.
+
+    Args:
+        help_id: Numeric or named context-help ID.
+        version: e.g. 'v33' or a project revision like '33.01'; omit for the
+            default (newest).
+
+    Returns:
+        The first matching page's text, plus links to other pages with the same
+        help ID, or a "No page" message.
     """
     idx = _index(version)
     rows = idx.by_help_id(help_id)
@@ -322,9 +512,17 @@ def browse_toc(node_id: str | None = None, version: str | None = None) -> str:
     """List table-of-contents children.
 
     Omit node_id for the top level; node_id may be a TOC node id or a page_id.
-    version: e.g. 'v33' or a project revision like '33.01'; omit for the default
-    (newest). IDs returned from a non-default version carry a 'v33:' prefix and
-    can be passed back as-is.
+    IDs returned from a non-default version carry a 'v33:' prefix and can be
+    passed back as-is.
+
+    Args:
+        node_id: TOC node id or page_id; omit for the top level.
+        version: e.g. 'v33' or a project revision like '33.01'; omit for the
+            default (newest).
+
+    Returns:
+        One line per child with its node_id, page_id and child count, or
+        "No children.".
     """
     version, ref = _split_ref(node_id, version)
     idx = _index(version)
@@ -353,9 +551,16 @@ def get_breadcrumb(page_id: str, version: str | None = None) -> str:
     """Get a page's ancestors in the help hierarchy (root first).
 
     Includes page_ids where the ancestor is a page.
-    version: e.g. 'v33' or a project revision like '33.01'; omit for the default
-    (newest). IDs returned from a non-default version carry a 'v33:' prefix and
-    can be passed back as-is.
+    IDs returned from a non-default version carry a 'v33:' prefix and can be
+    passed back as-is.
+
+    Args:
+        page_id: A page_id or help-root-relative path.
+        version: e.g. 'v33' or a project revision like '33.01'; omit for the
+            default (newest).
+
+    Returns:
+        The page title followed by an indented ancestor list.
     """
     version, ref = _split_ref(page_id, version)
     idx = _index(version)
@@ -378,8 +583,15 @@ def get_breadcrumb(page_id: str, version: str | None = None) -> str:
 
 @_guard
 def list_versions() -> str:
-    """List discovered help versions, their format, and index state."""
+    """List discovered help versions, their format, and index state.
+
+    Returns:
+        One line per version with format, index state, duplicate-content note and
+        help root, or a message explaining how to configure the help root.
+    """
     m = _manager
+    if m is not None:
+        m.refresh()
     if m is None or not m.versions:
         return (
             "No Studio 5000 help folders found. Set S5K_HELP_ROOT to the "
@@ -404,8 +616,10 @@ def list_versions() -> str:
                     same = f", same help content as {first_with[sig]}"
                 else:
                     first_with[sig] = v
+        cached = ", cached (help folder unreachable)" if info.cached else ""
         lines.append(
-            f"- {v}{flag}: format={info.format}, index={index}{same}, root={info.root}"
+            f"- {v}{flag}: format={info.format}, index={index}{same}{cached}, "
+            f"root={info.root}"
         )
     return "\n".join(lines)
 
@@ -414,11 +628,20 @@ def list_versions() -> str:
 def get_help_statistics(version: str | None = None) -> str:
     """Index statistics and build state (does not wait for a running build).
 
-    version: e.g. 'v33' or a project revision like '33.01'; omit for the default
-    (newest). IDs returned from a non-default version carry a 'v33:' prefix and
-    can be passed back as-is.
+    IDs returned from a non-default version carry a 'v33:' prefix and can be
+    passed back as-is.
+
+    Args:
+        version: e.g. 'v33' or a project revision like '33.01'; omit for the
+            default (newest).
+
+    Returns:
+        Build state and, once the index is loaded, page, TOC, kind and section
+        counts.
     """
     m = _manager
+    if m is not None:
+        m.refresh()
     if m is None or not m.versions:
         return list_versions()
     v = normalize_version(version) if version else m.default
@@ -433,8 +656,9 @@ def get_help_statistics(version: str | None = None) -> str:
     ]
     if st.error:
         lines.append(f"error: {st.error}")
-    if v in m._indexes:
-        s = m._indexes[v].stats()
+    loaded = m.loaded(v)
+    if loaded is not None:
+        s = loaded.stats()
         lines += [
             f"pages: {s['pages']}  (with breadcrumb: {s['with_breadcrumb']})",
             "breadcrumb sources: "
@@ -459,6 +683,7 @@ TOOLS = [
     search_help,
     get_page,
     get_instruction,
+    get_image,
     get_page_by_help_id,
     browse_toc,
     get_breadcrumb,
@@ -467,11 +692,20 @@ TOOLS = [
 ]
 
 
-def _async_tool(fn):
-    """Register a sync tool as async so an index build never blocks the event loop."""
+def _async_tool[**P, R](
+    fn: Callable[P, R],
+) -> Callable[P, Coroutine[Any, Any, R]]:
+    """Register a sync tool as async so an index build never blocks the event loop.
+
+    Args:
+        fn: The sync tool function.
+
+    Returns:
+        An async wrapper that runs `fn` in a worker thread with the same signature.
+    """
 
     @functools.wraps(fn)
-    async def wrapper(*a, **kw):
+    async def wrapper(*a: P.args, **kw: P.kwargs) -> R:
         return await asyncio.to_thread(fn, *a, **kw)
 
     return wrapper
@@ -485,6 +719,14 @@ for _fn in TOOLS:
 
 
 def _build_only(m: IndexManager) -> int:
+    """Build the default version, print timing and statistics.
+
+    Args:
+        m: The index manager.
+
+    Returns:
+        Process exit code: 2 if no help folder was found, else 0.
+    """
     if not m.default:
         print(
             "No help folder found. Set S5K_HELP_ROOT or pass --root.",
@@ -504,7 +746,15 @@ def _build_only(m: IndexManager) -> int:
 
 
 def _build_all(m: IndexManager) -> int:
-    """Build every discovered version; one summary line each. Exit 1 on any failure."""
+    """Build every discovered version; one summary line each. Exit 1 on any failure.
+
+    Args:
+        m: The index manager.
+
+    Returns:
+        Process exit code: 2 if no help folder was found, 1 if any build failed,
+        else 0.
+    """
     if not m.versions:
         print(
             "No help folder found. Set S5K_HELP_ROOT or pass --root.",
@@ -530,6 +780,11 @@ def _build_all(m: IndexManager) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Run the CLI: build the index and exit, or serve MCP on the chosen transport.
+
+    Args:
+        argv: Argument list to parse; None uses `sys.argv`.
+    """
     cfg: Config = load_config(argv)
     m = IndexManager(cfg)
     set_manager(m)
@@ -537,7 +792,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(_build_all(m) if cfg.build_all else _build_only(m))
     if not m.versions:
         print(
-            "studio5000-docs-mcp: no help folders found (set S5K_HELP_ROOT); "
+            "logix-help-mcp: no help folders found (set S5K_HELP_ROOT); "
             "tools will report this.",
             file=sys.stderr,
         )

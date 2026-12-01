@@ -1,4 +1,4 @@
-from studio5000_docs_mcp.sources.oxygen import OxygenSource, is_oxygen_root
+from logix_help_mcp.sources.oxygen import OxygenSource, is_oxygen_root
 
 
 def test_is_oxygen_root(synthetic_root, tmp_path):
@@ -13,10 +13,6 @@ def test_toc_loads_child_file_despite_has_children_false(synthetic_root):
         ("ait_1-d1", None, "Widget Overview", "help/a.html"),
         ("ait_2-d2", "ait_1-d1", "Widget Counter (WCT)", "help/clinset/wct.html"),
     ]
-
-
-def test_toc_title_strips_html(synthetic_root):
-    assert OxygenSource(synthetic_root, "v99").toc_title() == "Synthetic Help"
 
 
 def test_toc_missing_returns_empty(tmp_path):

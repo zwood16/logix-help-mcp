@@ -1,7 +1,7 @@
 """Benchmark for comparing search backends.
 
-Depends only on: studio5000_docs_mcp.config.Config and
-studio5000_docs_mcp.index.IndexManager (.default, .build(version, force), and
+Depends only on: logix_help_mcp.config.Config and
+logix_help_mcp.index.IndexManager (.default, .build(version, force), and
 Index.search(query, kind, section, limit) -> list of dicts with "path").
 
 Usage:
@@ -47,11 +47,15 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from studio5000_docs_mcp.config import Config
-from studio5000_docs_mcp.index import IndexManager
+from logix_help_mcp.config import Config
+from logix_help_mcp.index import IndexManager
+
+if TYPE_CHECKING:
+    from logix_help_mcp.index import Index
 
 TESTS = Path(__file__).resolve().parent.parent / "tests"
 SETS = {"eval": "eval.yaml", "holdout": "eval_holdout.yaml"}
@@ -60,6 +64,16 @@ RUNS = 3
 
 
 def dir_size(p: Path) -> int:
+    """Sum the file sizes under a directory tree.
+
+    Files that cannot be stat'ed are skipped.
+
+    Args:
+        p: Directory to walk.
+
+    Returns:
+        Total size in bytes.
+    """
     total = 0
     for root, _dirs, files in os.walk(p):
         for f in files:
@@ -69,6 +83,13 @@ def dir_size(p: Path) -> int:
 
 
 def peak_rss_mb() -> float | None:
+    """Return the peak resident set size of this process.
+
+    Uses `GetProcessMemoryInfo` on Windows and `resource.getrusage` elsewhere.
+
+    Returns:
+        Peak RSS in MB, or None if it cannot be determined.
+    """
     try:
         if os.name == "nt":
             import ctypes
@@ -114,7 +135,14 @@ def peak_rss_mb() -> float | None:
 
 
 def git_info() -> tuple[str | None, str | None]:
+    """Look up the current git branch and short commit hash.
+
+    Returns:
+        A `(branch, commit)` tuple; each is None if git fails or is unavailable.
+    """
+
     def run(*args: str) -> str | None:
+        """Run a git command and return its stripped stdout, or None on failure."""
         try:
             r = subprocess.run(
                 ["git", *args],
@@ -130,7 +158,21 @@ def git_info() -> tuple[str | None, str | None]:
     return run("rev-parse", "--abbrev-ref", "HEAD"), run("rev-parse", "--short", "HEAD")
 
 
-def run_eval(idx, items: list[dict]) -> dict:
+def run_eval(idx: Index, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Run one eval set against an index and score it.
+
+    Each item is searched with `limit=10`. A query is a hit when its first
+    expected path ranks within the top 3.
+
+    Args:
+        idx: Index to query.
+        items: Eval entries with `query`, `expected` (list of paths) and an
+            optional `kind`.
+
+    Returns:
+        Dict with `n`, `hits_at_3`, `hit_at_3`, `mrr_at_10` and per-query
+        `queries` (`query`, `rank` or None, `hit`).
+    """
     hits, rr, qs = 0, 0.0, []
     for item in items:
         res = idx.search(item["query"], kind=item.get("kind"), limit=10)
@@ -152,6 +194,15 @@ def run_eval(idx, items: list[dict]) -> dict:
 
 
 def main() -> int:
+    """Parse arguments, resolve the help root and DB dir, and run the benchmark.
+
+    A temporary DB dir is created when `--db-dir` is not given and is removed
+    afterwards unless `--keep` is set.
+
+    Returns:
+        Process exit code: 0 on success, 2 when no help root is given or found
+        (or the DB dir is not empty, or no Oxygen help is found).
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", help="Help root (default: env S5K_HELP_ROOT)")
     ap.add_argument(
@@ -196,7 +247,17 @@ def main() -> int:
             shutil.rmtree(db_dir, ignore_errors=True)
 
 
-def _run(a, root: Path, db_dir: Path) -> int:
+def _run(a: argparse.Namespace, root: Path, db_dir: Path) -> int:
+    """Run all benchmark stages, print the report and optionally write JSON.
+
+    Args:
+        a: Parsed command-line arguments.
+        root: Help root folder.
+        db_dir: Empty directory to build the index into.
+
+    Returns:
+        Process exit code: 0 on success, 2 on setup errors.
+    """
     if any(db_dir.iterdir()):
         print(
             f"error: db dir {db_dir} is not empty (cold build needs an empty dir)",
@@ -290,7 +351,8 @@ def _run(a, root: Path, db_dir: Path) -> int:
         "footprint": foot,
     }
 
-    def f(v, fmt="{:.1f}"):
+    def f(v: float | None, fmt: str = "{:.1f}") -> str:
+        """Format a number, or return "n/a" for None."""
         return "n/a" if v is None else fmt.format(v)
 
     print(f"Branch/commit : {branch} @ {commit}")

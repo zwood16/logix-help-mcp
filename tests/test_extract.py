@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from studio5000_docs_mcp.extract import (
+from logix_help_mcp.extract import (
     SYNONYMS,
     clean_punct,
     expand_identifiers,

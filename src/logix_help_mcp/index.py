@@ -1,4 +1,9 @@
-"""SQLite FTS5 index: build, staleness check, search, lookups."""
+"""SQLite FTS5 index: build, staleness check, search, lookups.
+
+`build_index` writes one SQLite database per help version, `Index` serves read-only
+queries over it, and `IndexManager` discovers versions and builds or opens their
+indexes on demand.
+"""
 
 from __future__ import annotations
 
@@ -12,9 +17,16 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .config import Config, normalize_version
-from .discovery import VersionInfo, default_version, discover
+from .discovery import (
+    MIN_VERSION,
+    VersionInfo,
+    default_version,
+    discover,
+    windows_probe_bases,
+)
 from .extract import (
     clean_punct,
     expand_identifiers,
@@ -27,7 +39,10 @@ from .sources.base import HelpSource, RawPage
 from .sources.legacy import LegacySource
 from .sources.oxygen import OxygenSource
 
-SCHEMA_VERSION = 5
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+SCHEMA_VERSION = 6
 TOKENIZER = "porter unicode61 remove_diacritics 2 tokenchars '_.-'"
 # column order: title, mnemonic, keywords, breadcrumb, body, extra
 BM25_WEIGHTS = (10.0, 8.0, 6.0, 2.0, 2.0, 1.0)
@@ -56,7 +71,30 @@ CREATE VIRTUAL TABLE pages_fts USING fts5(title, mnemonic, keywords, breadcrumb,
   tokenize="{TOKENIZER}");
 """  # noqa: E501  (SQL text kept byte-identical)
 
-_MN_RE = re.compile(r"\(([A-Z0-9_ ]+)\)")
+_MN_RE = re.compile(r"\(([A-Z0-9_ /,]+)\)")
+
+# Logix Designer v36 renamed these instructions (old -> new). Taken from the "In Logix
+# Designer version 36, the mnemonic for this instruction changed from X to Y" tips.
+# Static rather than parsed because the v38 LE page wrongly says "LES to LE" (the old
+# name was LEQ).
+MNEMONIC_RENAMES_V36 = {
+    "MOV": "MOVE",
+    "EQU": "EQ",
+    "NEQ": "NE",
+    "LES": "LT",
+    "GRT": "GT",
+    "LEQ": "LE",
+    "GEQ": "GE",
+    "LIM": "LIMIT",
+    "SQR": "SQRT",
+    "XPY": "EXPT",
+    "TOD": "TO_BCD",
+    "FRD": "BCD_TO",
+    "TRN": "TRUNC",
+    "ACS": "ACOS",
+    "ASN": "ASIN",
+    "ATN": "ATAN",
+}
 
 
 _MN_DASH_RE = re.compile(r"[-\u2013]\s?([A-Z][A-Z0-9_]+)$")
@@ -65,17 +103,28 @@ _MN_DASH_RE = re.compile(r"[-\u2013]\s?([A-Z][A-Z0-9_]+)$")
 def extract_mnemonics(
     title: str, path: str = "", section: str | None = None
 ) -> list[str]:
-    """All parenthesised all-caps mnemonics in a title.
+    """Extract all parenthesised all-caps mnemonics from a title.
 
     E.g. 'Get ... (GSV) and Set ... (SSV)'. Instruction-set pages titled like
-    'DINT to String-DTOS' use a trailing '-MNEMONIC' instead."""
+    'DINT to String-DTOS' use a trailing '-MNEMONIC' instead.
+
+    Args:
+        title: Page title.
+        path: Help-root-relative page path, used to derive the section when
+            `section` is not given.
+        section: Section of the page, if already known.
+
+    Returns:
+        The mnemonics in order of appearance, without duplicates.
+    """
     if section is None:
         section = section_of(path)
     out = []
-    for m in _MN_RE.findall(title):
-        m = m.strip()
-        if len(m) >= 2 and re.search(r"[A-Z]", m) and m not in out:
-            out.append(m)
+    for group in _MN_RE.findall(title):
+        for m in re.split(r"[/,]", group):  # e.g. '(SQR/SQRT)', '(ASN, ASIN)'
+            m = m.strip()
+            if len(m) >= 2 and re.search(r"[A-Z]", m) and m not in out:
+                out.append(m)
     if not out and section == "help/clinset":
         m = _MN_DASH_RE.search(title.strip())
         if m:
@@ -97,6 +146,15 @@ SECTION_LABELS = {
 
 
 def section_of(path: str) -> str:
+    """Derive a page's section from its help-root-relative path.
+
+    Args:
+        path: Help-root-relative page path.
+
+    Returns:
+        The first path segment, or the first two for pages below `help/` or
+        `publications/` (e.g. `help/clinset`).
+    """
     parts = path.split("/")
     if parts[0] in ("help", "publications") and len(parts) > 2:
         return f"{parts[0]}/{parts[1]}"
@@ -113,7 +171,9 @@ _CATALOG_RE = re.compile(r"\b\d{4}[A-Z]?-[A-Z0-9]+")
 
 
 def classify(path: str, title: str, mnemonic: str, section: str | None = None) -> str:
-    """Page kind from path and title. Order matters: the first matching rule wins.
+    """Classify a page's kind from its path and title.
+
+    Order matters: the first matching rule wins.
 
     instruction: help/clinset page with a mnemonic (flow-chart image pages excluded)
     fault:       module-errors folder, error-message titles ("Failed to ...") or
@@ -123,6 +183,15 @@ def classify(path: str, title: str, mnemonic: str, section: str | None = None) -
                  "Properties" heading
     module:      anything under help/modules, or a page naming a catalog-numbered module
     concept:     the rest (overviews, procedures, attribute references)
+
+    Args:
+        path: Help-root-relative page path.
+        title: Page title.
+        mnemonic: The page's mnemonic(s); empty when it has none.
+        section: Section of the page; derived from `path` when not given.
+
+    Returns:
+        One of `instruction`, `fault`, `command`, `dialog`, `module` or `concept`.
     """
     if section is None:
         section = section_of(path)
@@ -148,6 +217,14 @@ def classify(path: str, title: str, mnemonic: str, section: str | None = None) -
 
 
 def parse_version_arg(v: str | None) -> str | None:
+    """Normalize a user-supplied version argument.
+
+    Args:
+        v: Version such as 'v33' or '33.01', or None.
+
+    Returns:
+        The result of `normalize_version`.
+    """
     return normalize_version(v)
 
 
@@ -155,9 +232,25 @@ def parse_version_arg(v: str | None) -> str | None:
 
 
 def build_index(
-    source: HelpSource, db_path: Path, progress=None, *, fingerprint: str
+    source: HelpSource,
+    db_path: Path,
+    progress: Callable[[str, int, int], None] | None = None,
+    *,
+    fingerprint: str,
 ) -> dict:
-    """Build the DB into a temp file next to db_path, then atomically rename."""
+    """Build the DB into a temp file next to db_path, then atomically rename.
+
+    Args:
+        source: Help source supplying pages, TOC, help IDs and keywords.
+        db_path: Destination database file.
+        progress: Optional callback called as `progress("indexing", done, total)`
+            while pages are written.
+        fingerprint: Staleness fingerprint stored in the `meta` table.
+
+    Returns:
+        Build statistics (page, TOC and help-ID counts, breadcrumb methods and
+        timings), also stored as JSON in the `meta` table.
+    """
     t0 = time.time()
     db_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = db_path.with_name(db_path.name + f".tmp-{os.getpid()}")
@@ -406,6 +499,15 @@ def build_index(
 
 
 def db_fingerprint(source: HelpSource) -> str:
+    """Compute the cache fingerprint for a source.
+
+    Args:
+        source: Help source to fingerprint.
+
+    Returns:
+        The source fingerprint combined with `SCHEMA_VERSION`, the source root and
+        `TOKENIZER`.
+    """
     return f"{source.fingerprint()}:schema{SCHEMA_VERSION}:{source.root}:{TOKENIZER}"
 
 
@@ -413,23 +515,55 @@ def db_fingerprint(source: HelpSource) -> str:
 
 
 class Index:
-    def __init__(self, db_path: Path):
+    """Read-only query interface over one built index database.
+
+    All queries share one SQLite connection guarded by an `RLock`.
+
+    Attributes:
+        db_path: Path of the SQLite database.
+        conn: Read-only connection with `sqlite3.Row` rows.
+        lock: Re-entrant lock held around queries.
+        version: Help version stored in the database, or None.
+    """
+
+    def __init__(self, db_path: Path) -> None:
+        """Open the database read-only.
+
+        Args:
+            db_path: Path of an existing index database.
+        """
         self.db_path = db_path
         self.conn = sqlite3.connect(
             f"file:{db_path}?mode=ro", uri=True, check_same_thread=False
         )
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()
-        self.version = self._meta("version")
+        self.version = self.meta("version")
 
-    def close(self):
+    def close(self) -> None:
+        """Close the database connection."""
         self.conn.close()
 
-    def _meta(self, key: str) -> str | None:
+    def meta(self, key: str) -> str | None:
+        """Return a value from the `meta` table.
+
+        Args:
+            key: Meta key to look up.
+
+        Returns:
+            The stored value, or None when the key is absent.
+        """
         r = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return r[0] if r else None
 
     def stats(self) -> dict:
+        """Summarise the index contents.
+
+        Returns:
+            Dict with version, page, breadcrumb, TOC, help-ID and mnemonic counts,
+            page counts per kind and section, the stored root, build time and the
+            stored build statistics.
+        """
         with self.lock:
             c = self.conn
             kinds = {
@@ -458,13 +592,24 @@ class Index:
                 ).fetchone()[0],
                 "kinds": kinds,
                 "sections": sections,
-                "root": self._meta("root"),
-                "built_at": int(self._meta("built_at") or 0),
-                "build_stats": json.loads(self._meta("stats") or "{}"),
+                "root": self.meta("root"),
+                "built_at": int(self.meta("built_at") or 0),
+                "build_stats": json.loads(self.meta("stats") or "{}"),
             }
 
     # ---- lookups
     def resolve_page(self, ref: str) -> sqlite3.Row | None:
+        """Look up a page by ID or path.
+
+        Tries exact ID, exact path, then case-insensitive ID and path. Backslashes,
+        a `#fragment` and leading slashes are removed from the path form.
+
+        Args:
+            ref: Page ID or help-root-relative path.
+
+        Returns:
+            The `pages` row, or None when nothing matches.
+        """
         ref = (ref or "").strip()
         if not ref:
             return None
@@ -482,6 +627,15 @@ class Index:
         return None
 
     def instruction(self, mnemonic: str) -> list[sqlite3.Row]:
+        """Find pages for an instruction mnemonic.
+
+        Args:
+            mnemonic: Mnemonic, case-insensitive.
+
+        Returns:
+            Matching `pages` rows, with `help/clinset` and instruction-kind pages
+            first.
+        """
         m = mnemonic.strip().upper()
         with self.lock:
             return self.conn.execute(
@@ -491,6 +645,16 @@ class Index:
             ).fetchall()
 
     def by_help_id(self, help_id: str) -> list[sqlite3.Row]:
+        """Find pages for a context-help ID.
+
+        Falls back to a case-insensitive match when the exact ID has no pages.
+
+        Args:
+            help_id: Numeric or named context-help ID.
+
+        Returns:
+            Matching `pages` rows ordered by path.
+        """
         with self.lock:
             rows = self.conn.execute(
                 """SELECT p.* FROM help_ids h JOIN pages p ON p.id=h.page_id WHERE h.help_id=?
@@ -506,6 +670,18 @@ class Index:
             return rows
 
     def toc_children(self, node_id: str | None) -> list[dict]:
+        """List the child TOC nodes of a node.
+
+        Args:
+            node_id: TOC node ID or a page ID/path that has a TOC node. None lists
+                the top-level nodes.
+
+        Returns:
+            Dicts with `node_id`, `title`, `page_id` and `children` (child count).
+
+        Raises:
+            KeyError: If `node_id` is neither a TOC node nor a page with one.
+        """
         with self.lock:
             if node_id:
                 if not self.conn.execute(
@@ -538,6 +714,7 @@ class Index:
             return out
 
     def toc_node_title(self, node_id: str) -> str | None:
+        """Return the title of a TOC node, or None when the node does not exist."""
         with self.lock:
             r = self.conn.execute(
                 "SELECT title FROM toc WHERE node_id=?", (node_id,)
@@ -545,6 +722,14 @@ class Index:
             return r[0] if r else None
 
     def titles_for(self, ids: list[str]) -> dict[str, tuple[str, str]]:
+        """Look up titles and paths for page IDs.
+
+        Args:
+            ids: Page IDs.
+
+        Returns:
+            Mapping of page ID to `(title, path)`; unknown IDs are omitted.
+        """
         if not ids:
             return {}
         with self.lock:
@@ -565,6 +750,21 @@ class Index:
         limit: int,
         mnemonics: list[str] | None = None,
     ) -> list[sqlite3.Row]:
+        """Run one FTS5 query and return scored rows.
+
+        Args:
+            match: FTS5 MATCH expression.
+            kind: Restrict to this page kind.
+            section: Restrict to this section (`help/` prefix optional, subsections
+                included).
+            limit: Maximum rows.
+            mnemonics: ALL-CAPS query tokens that get `MNEMONIC_BONUS` when they
+                equal a page mnemonic.
+
+        Returns:
+            Rows ordered by score (lower is better), with a `snip` snippet column;
+            empty if SQLite rejects the query.
+        """
         # bm25 IDF is table-wide, so a mnemonic like FOR (a common word) barely scores
         # in the mnemonic column; ALL-CAPS query tokens that equal a page mnemonic
         # therefore get a flat bonus.
@@ -605,6 +805,24 @@ class Index:
         section: str | None = None,
         limit: int = 10,
     ) -> list[dict]:
+        """Search the index with tiered ranking.
+
+        Tier 0 is an exact title or lone-mnemonic match, tier 1 is all terms (AND)
+        and tier 2 is any term (OR), used to fill the limit. Hits with the same
+        lower-cased title and content hash are collapsed into the best-ranked one.
+
+        Args:
+            query: Raw user query; it is tokenized and quoted, so it never raises an
+                FTS syntax error.
+            kind: Restrict to this page kind.
+            section: Restrict to this section.
+            limit: Maximum results, clamped to 1-50.
+
+        Returns:
+            Result dicts with `id`, `path`, `title`, `mnemonic`, `kind`, `section`,
+            `breadcrumb`, `snippet`, `tier` and `duplicates` (number of collapsed
+            identical copies).
+        """
         limit = max(1, min(int(limit), 50))
         raw_tokens = query_tokens(query)
         if not raw_tokens:
@@ -621,7 +839,8 @@ class Index:
         seen: set[int] = set()
         kept: dict[tuple[str, str], dict] = {}  # (title, content hash) -> kept result
 
-        def add(row: sqlite3.Row, tier: int):
+        def add(row: sqlite3.Row, tier: int) -> None:
+            """Append a row to the results unless seen or an identical copy."""
             if row["rid"] in seen:
                 return
             seen.add(row["rid"])
@@ -712,6 +931,19 @@ class Index:
         section: str | None,
         mn_toks: list[str],
     ) -> list[tuple[float, sqlite3.Row]]:
+        """Run an FTS query and rescore multi-word candidates by title coverage.
+
+        Args:
+            match: FTS5 MATCH expression.
+            terms: `(original, expanded-with-synonyms)` FTS fragments per query term.
+            kind: Restrict to this page kind.
+            section: Restrict to this section.
+            mn_toks: ALL-CAPS tokens eligible for `MNEMONIC_BONUS`.
+
+        Returns:
+            `(score, row)` pairs, best first when rescored. For queries with fewer
+            than two terms or two rows the bm25 order is kept.
+        """
         rows = self._fts(match, kind, section, RESCORE_POOL, mn_toks)
         if len(terms) < 2 or len(rows) < 2:
             return [(r["score"], r) for r in rows]
@@ -763,6 +995,20 @@ class Index:
 
 @dataclass
 class BuildState:
+    """Build progress and outcome for one version.
+
+    Attributes:
+        phase: One of pending, scanning, parsing, indexing, ready or error.
+        done: Pages processed so far.
+        total: Total pages to process.
+        started: Build start time (epoch seconds).
+        finished: Time the build finished or failed (epoch seconds).
+        error: Error message when the build failed.
+        rebuilt: True if the last build wrote a new database rather than reusing
+            the cache.
+        stats: Build statistics from the database `meta` table.
+    """
+
     phase: str = "pending"  # pending | scanning | parsing | indexing | ready | error
     done: int = 0
     total: int = 0
@@ -774,15 +1020,81 @@ class BuildState:
 
 
 class IndexNotReady(Exception):
-    pass
+    """Raised when an index is still building or being rebuilt."""
+
+
+def _reachable(root: Path) -> bool:
+    """Return True if the help folder exists and is accessible."""
+    try:
+        return root.is_dir()
+    except OSError:
+        return False
+
+
+def _fingerprint_suffix(root: Path | str) -> str:
+    """Return the root-dependent tail of a stored fingerprint (see `db_fingerprint`)."""
+    return f":schema{SCHEMA_VERSION}:{root}:{TOKENIZER}"
+
+
+def _search_bases(cfg: Config) -> list[Path]:
+    """List the folders a cached index's stored root must live under.
+
+    Decided by name only, never touching the filesystem, because the help share may
+    be unreachable.
+
+    Args:
+        cfg: Server configuration.
+
+    Returns:
+        The configured help root plus its install folder when it is a
+        `Logix Designer/ENU` or `Logix Designer` folder; the Windows probe folders
+        on Windows when no root is configured; otherwise an empty list.
+    """
+    if cfg.help_root:
+        r = cfg.help_root
+        bases = [r]
+        if r.name.lower() == "enu" and r.parent.name.lower() == "logix designer":
+            bases.append(r.parent.parent)
+        elif r.name.lower() == "logix designer":
+            bases.append(r.parent)
+        return bases
+    if os.name == "nt":
+        return windows_probe_bases()
+    return []
+
+
+def _is_under(p: Path, base: Path) -> bool:
+    """Return True if `p` equals or is inside `base` (case-normalised per OS)."""
+    np_, nb = Path(os.path.normcase(str(p))), Path(os.path.normcase(str(base)))
+    return np_ == nb or nb in np_.parents
 
 
 class IndexManager:
-    RETRY_AFTER = 30.0  # seconds after a failed build before get() tries again
+    """Discover help versions and build or open one index per version.
 
-    def __init__(self, cfg: Config):
+    Builds are thread-safe per version. The default version is built in a
+    background thread at startup; other versions build on first use. Versions whose
+    help folder is unreachable are served from their cached database.
+
+    Attributes:
+        RETRY_AFTER: Seconds after a failed build before `get` tries again.
+        REDISCOVER_AFTER: Minimum seconds between help-folder rediscovery attempts.
+        cfg: Server configuration.
+        versions: Discovered versions by name, ordered by version number.
+        default: Default version name, or None when nothing was found.
+    """
+
+    RETRY_AFTER = 30.0  # seconds after a failed build before get() tries again
+    REDISCOVER_AFTER = 30.0  # min seconds between help-folder rediscovery attempts
+
+    def __init__(self, cfg: Config) -> None:
+        """Discover versions; no index is built yet.
+
+        Args:
+            cfg: Server configuration.
+        """
         self.cfg = cfg
-        self.versions: dict[str, VersionInfo] = discover(cfg)
+        self.versions: dict[str, VersionInfo] = self._discover_all()
         self.default = default_version(self.versions, cfg.version)
         self._indexes: dict[str, Index] = {}
         self._states: dict[str, BuildState] = {v: BuildState() for v in self.versions}
@@ -794,30 +1106,139 @@ class IndexManager:
         }
         self._thread: threading.Thread | None = None
         self._signatures: dict[str, tuple | None] = {}
+        self._refresh_lock = threading.Lock()
+        self._last_discovery = time.monotonic()
 
-    def _make_source(self, version: str, progress=None):
+    def _discover_cached(self, live: dict[str, VersionInfo]) -> dict[str, VersionInfo]:
+        """Versions with a usable cached index whose help folder was not discovered."""
+        found: dict[str, VersionInfo] = {}
+        bases = _search_bases(self.cfg)
+        if not bases:
+            return found
+        try:
+            files = sorted(self.cfg.resolved_db_dir().glob("v*.sqlite"))
+        except OSError:
+            return found
+        for f in files:
+            try:
+                conn = sqlite3.connect(f"file:{f}?mode=ro", uri=True)
+                try:
+                    meta = dict(
+                        conn.execute(
+                            "SELECT key, value FROM meta "
+                            "WHERE key IN ('fingerprint','root','version')"
+                        ).fetchall()
+                    )
+                finally:
+                    conn.close()
+                fp, root = meta.get("fingerprint"), meta.get("root")
+                ver = normalize_version(meta.get("version"))
+                if not (fp and root and ver) or ver in live or ver in found:
+                    continue
+                if not fp.endswith(_fingerprint_suffix(root)):
+                    continue
+                if not any(_is_under(Path(root), b) for b in bases):
+                    continue
+                fmt = fp.split(":", 1)[0]
+                if fmt not in ("oxygen", "legacy"):
+                    continue
+                info = VersionInfo(ver, Path(root), fmt, cached=True)
+                if info.number >= MIN_VERSION:
+                    found[ver] = info
+            except Exception:  # unreadable or corrupt DB
+                continue
+        return found
+
+    def _discover_all(self) -> dict[str, VersionInfo]:
+        """Merge live discovery with cached-only versions, ordered by version number."""
+        live = discover(self.cfg)
+        merged = {**live, **self._discover_cached(live)}
+        return dict(sorted(merged.items(), key=lambda kv: kv[1].number))
+
+    def refresh(self) -> None:
+        """Re-run discovery when nothing was found or a version is cached-only."""
+        with self._refresh_lock:
+            if self.versions and not any(i.cached for i in self.versions.values()):
+                return
+            now = time.monotonic()
+            if now - self._last_discovery < self.REDISCOVER_AFTER:
+                return
+            self._last_discovery = now
+            found = self._discover_all()
+            for v, info in found.items():
+                cur = self.versions.get(v)
+                if cur is None:
+                    self._states[v] = BuildState()
+                    self._locks[v] = threading.Lock()
+                    self._ready[v] = threading.Event()
+                    self.versions[v] = info
+                elif cur.cached and not info.cached:
+                    self.versions[v] = info
+                    self._signatures.pop(v, None)
+            self.versions = dict(
+                sorted(self.versions.items(), key=lambda kv: kv[1].number)
+            )
+            if self.default is None:
+                self.default = default_version(self.versions, self.cfg.version)
+                self.start_background()
+
+    def _make_source(
+        self, version: str, progress: Callable[[int, int], None] | None = None
+    ) -> HelpSource:
+        """Create the source class matching the version's help format.
+
+        Args:
+            version: Version name.
+            progress: Optional callback called as `progress(done, total)` while
+                pages are parsed.
+        """
         info = self.versions[version]
         cls = OxygenSource if info.format == "oxygen" else LegacySource
         return cls(info.root, version, progress=progress)
 
     def content_signature(self, version: str) -> tuple | None:
-        """Lazily computed, cached content signature (None if unavailable)."""
+        """Return the lazily computed, cached content signature of a version.
+
+        Args:
+            version: Version label, e.g. `v37`.
+
+        Returns:
+            The source's content signature, or None when the help is cached-only,
+            unreachable, or cannot be read.
+        """
+        info = self.versions[version]
+        if info.cached or not _reachable(info.root):
+            return None
         if version not in self._signatures:
             try:
                 self._signatures[version] = self._make_source(
                     version
                 ).content_signature()
-            except Exception:
+            except OSError:
                 self._signatures[version] = None
         return self._signatures[version]
 
+    def loaded(self, version: str) -> Index | None:
+        """Return the already-open index for a version without building or waiting.
+
+        Args:
+            version: Version label, e.g. `v37`.
+
+        Returns:
+            The open index, or None when it has not been loaded.
+        """
+        return self._indexes.get(version)
+
     def db_path(self, version: str) -> Path:
+        """Return the database file path for a version."""
         return self.cfg.resolved_db_dir() / f"{version}.sqlite"
 
     def state(self, version: str) -> BuildState:
+        """Return the build state for a version."""
         return self._states[version]
 
     def start_background(self) -> None:
+        """Start building the default version in a daemon thread, once."""
         if self.default and self._thread is None:
             self._thread = threading.Thread(
                 target=self._safe_build,
@@ -828,12 +1249,14 @@ class IndexManager:
             self._thread.start()
 
     def _safe_build(self, version: str) -> None:
+        """Build a version, recording any failure in its state instead of raising."""
         try:
             self.build(version)
         except Exception as e:  # recorded in state; tools report it
             self._record_failure(version, e)
 
     def _record_failure(self, version: str, e: Exception) -> None:
+        """Mark a version's build as failed and wake threads waiting on it."""
         st = self._states[version]
         st.phase, st.error, st.finished = (
             "error",
@@ -842,14 +1265,75 @@ class IndexManager:
         )
         self._ready[version].set()
 
+    def _open_unreachable(
+        self, version: str, info: VersionInfo, st: BuildState
+    ) -> Index:
+        """Help folder unreachable: serve the cached index as-is, never rebuild.
+
+        Args:
+            version: Version name.
+            info: Discovered version info.
+            st: Build state to update.
+
+        Returns:
+            The opened index.
+
+        Raises:
+            RuntimeError: If no cached database with a matching fingerprint exists.
+        """
+        if version in self._indexes:
+            return self._indexes[version]
+        dbp = self.db_path(version)
+        idx = None
+        try:
+            if dbp.exists():
+                idx = Index(dbp)
+                fp = idx.meta("fingerprint") or ""
+                if not fp.endswith(_fingerprint_suffix(info.root)):
+                    idx.close()
+                    idx = None
+        except sqlite3.DatabaseError:
+            idx = None
+        if idx is None:
+            raise RuntimeError(
+                f"{version}: help folder {info.root} is unreachable and no usable "
+                "cached index exists"
+            )
+        st.rebuilt = False
+        st.stats = json.loads(idx.meta("stats") or "{}")
+        self._indexes[version] = idx
+        st.phase, st.finished = "ready", time.time()
+        st.done = st.total = st.stats.get("pages", 0)
+        self._ready[version].set()
+        return idx
+
     def build(self, version: str, force: bool | None = None) -> Index:
-        """Open the cached index, rebuilding when stale. Thread-safe and idempotent."""
+        """Open the cached index, rebuilding when stale. Thread-safe and idempotent.
+
+        An unreachable help folder is never rebuilt; its cached index is opened or an
+        error is raised.
+
+        Args:
+            version: Version name.
+            force: Rebuild even if the cache is fresh. Defaults to
+                `cfg.force_rebuild`.
+
+        Returns:
+            The ready index.
+
+        Raises:
+            ValueError: If the version's help format is unrecognised.
+            RuntimeError: If the help folder is unreachable and no usable cache
+                exists.
+        """
         force = self.cfg.force_rebuild if force is None else force
         with self._locks[version]:
             if version in self._indexes and not force:
                 return self._indexes[version]
             info = self.versions[version]
             st = self._states[version]
+            if not _reachable(info.root):
+                return self._open_unreachable(version, info, st)
             st.phase, st.started, st.error, st.done, st.total = (
                 "scanning",
                 time.time(),
@@ -860,7 +1344,7 @@ class IndexManager:
             if info.format not in ("oxygen", "legacy"):
                 raise ValueError(f"{version}: unrecognised help format at {info.root}")
 
-            def progress(done: int, total: int):
+            def progress(done: int, total: int) -> None:
                 st.phase, st.done, st.total = "parsing", done, total
 
             source = self._make_source(version, progress=progress)
@@ -870,7 +1354,7 @@ class IndexManager:
             if dbp.exists() and not force:
                 try:
                     idx = Index(dbp)
-                    if idx._meta("fingerprint") == fp:
+                    if idx.meta("fingerprint") == fp:
                         fresh = True
                     else:
                         idx.close()
@@ -888,7 +1372,7 @@ class IndexManager:
                 st.rebuilt, st.stats = True, stats
             else:
                 st.rebuilt = False
-                st.stats = json.loads(idx._meta("stats") or "{}")
+                st.stats = json.loads(idx.meta("stats") or "{}")
             old = self._indexes.get(version)
             self._indexes[version] = idx
             if old:
@@ -899,6 +1383,23 @@ class IndexManager:
             return idx
 
     def get(self, version: str | None = None, wait: float = 45.0) -> Index:
+        """Return the index for a version, building it if needed.
+
+        Args:
+            version: Version name or project revision such as '33.01'. Defaults to
+                the default version.
+            wait: Seconds to wait for the background build of the default version.
+
+        Returns:
+            The ready index.
+
+        Raises:
+            ValueError: If no help folders were found or the version is unknown.
+            IndexNotReady: If the index is still building or being rebuilt by
+                another caller.
+            RuntimeError: If the build failed (retried after `RETRY_AFTER`).
+        """
+        self.refresh()
         if not self.versions:
             raise ValueError(
                 "No Studio 5000 help folders found. Set S5K_HELP_ROOT to the "

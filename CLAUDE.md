@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-MCP server that indexes the Studio 5000 Logix Designer help (v31–v36 legacy flat-HTM, v37 Oxygen WebHelp) into one local SQLite FTS5 database per version and exposes search/read tools. Python 3.14, uv, official `mcp` SDK v2 (`MCPServer`).
+MCP server that indexes the Studio 5000 Logix Designer help (v31–v36 legacy flat-HTM, v37 Oxygen WebHelp) into one local SQLite FTS5 database per version and exposes search/read tools. Python 3.12+, uv, official `mcp` SDK v2 (`MCPServer`).
 
 ## Commands
 
@@ -11,11 +11,11 @@ uv run pytest -m "not integration" -q              # offline unit tests only (sy
 uv run pytest -s                                   # full suite; -s prints per-query eval results
 uv run pytest tests/test_index.py::test_name       # single test
 uv run pytest tests/test_eval.py -s                # retrieval eval only (hit@3 and MRR@10 over eval.yaml, eval_holdout.yaml and eval_v36.yaml)
-uv run studio5000-docs-mcp --build-only --force-rebuild   # rebuild index, print stats and timing
-uv run studio5000-docs-mcp --build-only --all            # build every discovered version, one line each
+uv run logix-help-mcp --build-only --force-rebuild   # rebuild index, print stats and timing
+uv run logix-help-mcp --build-only --all            # build every discovered version, one line each
 uv run python scripts/smoke_stdio.py               # start server over stdio, list and call every tool
 uv run python scripts/bench.py [--holdout] [--json PATH]   # benchmark build/warm start/size/eval/latency/footprint (needs S5K_HELP_ROOT)
-uv run studio5000-docs-mcp                         # run the server (stdio)
+uv run logix-help-mcp                         # run the server (stdio)
 ```
 
 Offline tests need nothing. Integration tests (marker `integration`: tests using the `manager`/`index`/`tools` fixtures, plus `tests/test_eval.py`) and real builds need a help install: set `S5K_HELP_ROOT` to the `Studio 5000` install folder, the `Logix Designer/ENU` folder or one `rs5000` folder; when it is unset or not found the integration tests skip (there is no fallback path). On the author's Linux box the whole `Studio 5000` install folder is a read-only share at `/mnt/studio5000` (v33–v37: `Logix Designer/ENU/v*/Bin/Help/ENU/rs5000`; v31–v32: `Help/ENU/v*/rs5000`). The v36 eval needs v36 to be discovered. Never write into the help folder. Offline fixtures are made-up content (`tests/fixtures/`, `synthetic_root` in `tests/conftest.py`), never Rockwell text.
@@ -46,6 +46,8 @@ Pipeline: `discovery` → `sources/oxygen` (+ `extract`) → `index.build_index`
 - **Eval expectations:** expected paths must be verified against the actual help content (grep the HTML or SQL `LIKE` on the DB), never taken from search results. Tune only against `tests/eval.yaml` (hit@3 >= 0.7). `tests/eval_holdout.yaml` is held out: never tune against it, and don't edit its queries or expected paths after seeing results (floor hit@3 >= 0.5). `tests/eval_v36.yaml` (floor 0.7, runs on the v36 index) was ported from eval.yaml by mapping each expected v37 page to the same-titled v36 page and checking its content; it may guide tuning like eval.yaml. Report hit@3 and MRR@10 for all three sets after ranking changes.
 - **`mcp` dependency:** v2+ (`from mcp.server.mcpserver import MCPServer`). `FastMCP` was renamed in v2 and `mcp.server.fastmcp` now raises on import; v2 client models use snake_case fields (`server_info`, `input_schema`, `is_error`).
 - **Versions:** every tool takes `version` ('v33' or a project revision like '33.01'; `normalize_version` keeps the major). The server layer prefixes ids from non-default versions (`v33:14742.htm`, including Markdown `page:` links, TOC node ids and breadcrumbs) and accepts them back; a prefix conflicting with an explicit `version` is an error. Pagination offsets index the stored, unqualified Markdown. Non-default versions build on first use. `list_versions` flags identical help via each source's `content_signature()` (v33 and v34 are byte-identical).
+- **Unreachable help folder:** `IndexManager` adds versions that have a usable cached DB (fingerprint suffix matches, stored root under the configured root, matched by name only) as `VersionInfo(cached=True)`. `build()` never rebuilds or fingerprints an unreachable root; it opens the cache or errors. `refresh()` (called from `get`, `list_versions` and `get_help_statistics`) rediscovers at most every `REDISCOVER_AFTER` seconds while nothing or only cached versions were found. `get_image` reads from the help folder, so it needs the share.
+- **Renamed mnemonics:** `MNEMONIC_RENAMES_V36` is static on purpose: the v38 LE page says "LES to LE" when it should say LEQ. `get_instruction` tries it in both directions when there's no exact match.
 - **Duplicates:** search collapses hits with the same lower(title) and `content_hash` (sha1 of the final Markdown) into the best-ranked one (`(+N identical copies)`); other tools list duplicates deliberately.
 - **Windows:** with `S5K_HELP_ROOT` unset, `discovery.py` probes `C:\Program Files (x86)\Rockwell Software\Studio 5000` (and the `Program Files` equivalent); confirmed on Windows 11 with v31–v37 found from both help trees.
 - **No Rockwell content in the repo:** never commit extracted Rockwell help content or fixtures. Each user builds the index from their own licensed install.

@@ -1,6 +1,13 @@
 """Smoke test: start the server over stdio, list tools, call a few of them.
 
+Starts `python -m logix_help_mcp.server` as a stdio subprocess with the
+current environment, prints the server info and tool list, then calls each tool
+and prints the first 600 characters of the result. It also checks that a bad
+`get_image` path and an unknown `get_page` id come back with `is_error=True`.
+
 Usage: S5K_HELP_ROOT=... uv run python scripts/smoke_stdio.py
+
+Exit code is 0 when every call behaves as expected, 1 otherwise.
 """
 
 import asyncio
@@ -12,9 +19,15 @@ from mcp.client.stdio import stdio_client
 
 
 async def main() -> int:
+    """Run the smoke test against a freshly started stdio server.
+
+    Returns:
+        0 if all normal calls succeed and both deliberate bad calls report
+        errors, otherwise 1.
+    """
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "studio5000_docs_mcp.server"],
+        args=["-m", "logix_help_mcp.server"],
         env=dict(os.environ),
     )
     async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
@@ -44,6 +57,10 @@ async def main() -> int:
             print(f"\n=== {name}({args}) isError={res.is_error}\n{text[:600]}")
             if res.is_error:
                 return 1
+        res = await s.call_tool("get_image", {"path": "x.txt"})
+        print(f"\n=== get_image(x.txt) isError={res.is_error}")
+        if not res.is_error:
+            return 1
         # deliberate bad call: failures must be reported as is_error=True
         res = await s.call_tool("get_page", {"page_id": "does-not-exist"})
         print(

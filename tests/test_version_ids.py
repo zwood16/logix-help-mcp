@@ -6,9 +6,9 @@ import shutil
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from studio5000_docs_mcp import server
-from studio5000_docs_mcp.config import Config, normalize_version
-from studio5000_docs_mcp.index import IndexManager
+from logix_help_mcp import server
+from logix_help_mcp.config import Config, normalize_version
+from logix_help_mcp.index import IndexManager
 
 
 @pytest.fixture()
@@ -184,8 +184,8 @@ def test_list_versions_state_and_identical(unbuilt):
 
 
 def test_content_signature_differs(synthetic_root, legacy_root):
-    from studio5000_docs_mcp.sources.legacy import LegacySource
-    from studio5000_docs_mcp.sources.oxygen import OxygenSource
+    from logix_help_mcp.sources.legacy import LegacySource
+    from logix_help_mcp.sources.oxygen import OxygenSource
 
     a = LegacySource(legacy_root, "v1").content_signature()
     assert a == LegacySource(legacy_root, "v1").content_signature()

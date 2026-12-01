@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from studio5000_docs_mcp.config import Config
-from studio5000_docs_mcp.discovery import (
+from logix_help_mcp.config import Config
+from logix_help_mcp.discovery import (
     VersionInfo,
     default_version,
     discover,

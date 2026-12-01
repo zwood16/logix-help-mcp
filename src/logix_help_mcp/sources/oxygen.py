@@ -21,15 +21,34 @@ _TAG = re.compile(r"<[^>]+>")
 
 
 def is_oxygen_root(root: Path) -> bool:
+    """Tell whether a help root is in the Oxygen WebHelp format.
+
+    Args:
+        root: Help root folder.
+
+    Returns:
+        True if the folder has an `oxygen-webhelp` directory.
+    """
     return (root / "oxygen-webhelp").is_dir()
 
 
 def _strip_html(s: str) -> str:
+    """Remove tags and collapse whitespace."""
     return re.sub(r"\s+", " ", _TAG.sub("", s or "")).strip()
 
 
-def _load_js_object(path: Path):
-    """Parse `define({...});` or `oxy_webhelp_navlinks = {...};` files."""
+def _load_js_object(path: Path) -> dict:
+    """Parse `define({...});` or `oxy_webhelp_navlinks = {...};` files.
+
+    Args:
+        path: JavaScript file to read.
+
+    Returns:
+        The JSON object between the first `{` and the last `}`.
+
+    Raises:
+        ValueError: If the file contains no JSON object.
+    """
     text = path.read_text(encoding="utf-8", errors="replace")
     i = text.find("{")
     j = text.rfind("}")
@@ -39,6 +58,15 @@ def _load_js_object(path: Path):
 
 
 def _parse_one(root: str, rel: str) -> RawPage | None:
+    """Read and parse one Oxygen page; on failure return a placeholder page.
+
+    Args:
+        root: Help root folder.
+        rel: Help-root-relative path of the page.
+
+    Returns:
+        The parsed page, or a `[parse error]` placeholder page if parsing raised.
+    """
     try:
         with open(os.path.join(root, rel), "rb") as f:
             html = f.read().decode("utf-8", errors="replace")
@@ -50,13 +78,31 @@ def _parse_one(root: str, rel: str) -> RawPage | None:
 
 
 class OxygenSource:
+    """`HelpSource` for Oxygen WebHelp output (Logix Designer v37+).
+
+    Attributes:
+        root: Help root folder.
+        version: Version label of the help.
+        workers: Number of parser processes.
+        progress: Optional callback called with (done, total) while parsing.
+    """
+
     def __init__(
         self,
         root: Path,
         version: str,
         workers: int | None = None,
         progress: Callable[[int, int], None] | None = None,
-    ):
+    ) -> None:
+        """Create a source for one Oxygen help folder.
+
+        Args:
+            root: Help root folder.
+            version: Version label of the help.
+            workers: Number of parser processes. Defaults to the CPU count,
+                capped at 8.
+            progress: Optional callback called with (done, total) while parsing.
+        """
         self.root = Path(root)
         self.version = version
         self.workers = workers if workers is not None else min(8, os.cpu_count() or 1)
@@ -66,12 +112,13 @@ class OxygenSource:
 
     # ---------- scan / fingerprint ----------
     def _scan(self) -> None:
+        """List the `.html` files under the content dirs (once); record newest mtime."""
         if self._files is not None:
             return
         files: list[str] = []
         mx = 0
 
-        def walk(d: str, rel: str):
+        def walk(d: str, rel: str) -> None:
             nonlocal mx
             with os.scandir(d) as it:
                 for e in it:
@@ -89,6 +136,15 @@ class OxygenSource:
         self._files, self._max_mtime = files, mx
 
     def fingerprint(self) -> str:
+        """Return a string that changes when the help content changes.
+
+        Combines the HTML file count, the newest HTML mtime, the size and mtime
+        of `context-help-map.xml`, `rs5000.csv` and `index.xml`, and the count
+        and newest mtime of the nav-links JSON files.
+
+        Returns:
+            The source fingerprint used for cache invalidation.
+        """
         self._scan()
         parts = [f"oxygen:{len(self._files)}:{self._max_mtime}"]
         for name in ("context-help-map.xml", "rs5000.csv", "index.xml"):
@@ -110,7 +166,13 @@ class OxygenSource:
         return ":".join(parts)
 
     def content_signature(self) -> tuple:
-        """Cheap identity of the help content, to spot identical versions."""
+        """Return a cheap identity of the help content, to spot identical versions.
+
+        Returns:
+            A tuple of the format name, HTML file count, the sizes of
+            `context-help-map.xml`, `rs5000.csv` and `index.xml` (-1 when
+            missing) and the SHA-1 of `rs5000.csv` (empty string when missing).
+        """
         self._scan()
         sizes = []
         for name in ("context-help-map.xml", "rs5000.csv", "index.xml"):
@@ -125,17 +187,34 @@ class OxygenSource:
         return ("oxygen", len(self._files), tuple(sizes), digest)
 
     def page_count(self) -> int:
+        """Count the HTML page files.
+
+        Returns:
+            The number of `.html` files under the content directories.
+        """
         self._scan()
         return len(self._files)
 
     # ---------- pages ----------
     def iter_pages(self) -> Iterator[RawPage]:
+        """Parse every page.
+
+        Yields:
+            One `RawPage` per HTML file, in sorted file order.
+        """
         self._scan()
         fn = partial(_parse_one, str(self.root))
         yield from parallel_map_pages(fn, self._files, self.workers, self.progress)
 
     # ---------- TOC ----------
     def toc(self) -> list[TocNode]:
+        """Load the table of contents from the nav-links JSON files.
+
+        Returns:
+            A flat list of `TocNode`, parents before their children; empty if
+            `nav-links.js` is missing. Nodes with a duplicate or missing ID are
+            skipped.
+        """
         d = self.root / NAVLINKS_DIR
         root_file = d / "nav-links.js"
         if not root_file.exists():
@@ -153,14 +232,14 @@ class OxygenSource:
             if topic.get("tocID") and f.exists():
                 try:
                     data = _load_js_object(f)
-                except ValueError, OSError:
+                except (ValueError, OSError):
                     return None
                 for v in data.values():
                     if isinstance(v, dict) and "topics" in v:
                         return v["topics"]
             return None
 
-        def add(topics: list[dict], parent: str | None):
+        def add(topics: list[dict], parent: str | None) -> None:
             for i, t in enumerate(topics):
                 nid = t.get("tocID") or t.get("attributes", {}).get("data-id") or ""
                 if not nid or nid in seen:
@@ -179,18 +258,14 @@ class OxygenSource:
         add(root.get("topics", []), None)
         return nodes
 
-    def toc_title(self) -> str:
-        try:
-            return _strip_html(
-                _load_js_object(self.root / NAVLINKS_DIR / "nav-links.js").get(
-                    "title", ""
-                )
-            )
-        except OSError, ValueError:
-            return ""
-
     # ---------- help ids ----------
     def help_ids(self) -> list[tuple[str, str]]:
+        """Load context-help IDs from `context-help-map.xml` and `rs5000.csv`.
+
+        Returns:
+            (help_id, path) pairs, XML entries first; a malformed XML file
+            yields the entries read before the error.
+        """
         out: list[tuple[str, str]] = []
         f = self.root / "context-help-map.xml"
         if f.exists():
@@ -223,6 +298,15 @@ class OxygenSource:
         return out
 
     def csv_toc_paths(self) -> dict[str, list[str]]:
+        """Derive fallback breadcrumbs from the third column of `rs5000.csv`.
+
+        The page itself and a leading `contents-ditamap` segment are dropped
+        and the remaining segments are title-cased.
+
+        Returns:
+            Mapping of path to a fallback breadcrumb (list of titles,
+            ancestors only).
+        """
         out: dict[str, list[str]] = {}
         f = self.root / "rs5000.csv"
         if not f.exists():
@@ -244,6 +328,14 @@ class OxygenSource:
 
     # ---------- keyword index ----------
     def keywords(self) -> dict[str, list[str]]:
+        """Load the keyword index from `index.xml`.
+
+        Nested terms are joined with spaces.
+
+        Returns:
+            Mapping of path to its unique keyword terms; empty if the file is
+            missing or malformed.
+        """
         out: dict[str, list[str]] = {}
         f = self.root / "index.xml"
         if not f.exists():
@@ -256,7 +348,7 @@ class OxygenSource:
         def local(tag: str) -> str:
             return tag.rsplit("}", 1)[-1]
 
-        def walk(el, names: list[str]):
+        def walk(el: ET.Element, names: list[str]) -> None:
             for ch in el:
                 t = local(ch.tag)
                 if t == "term":
