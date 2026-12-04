@@ -85,6 +85,11 @@ Other clients (e.g. VS Code `.vscode/mcp.json`) need the same command, arguments
 
 With `uv tool install`, use `"command": "logix-help-mcp"` and no `args`.
 
+### Claude Code Plugin
+
+> [!NOTE]
+> This server is also available as the `logix-help` plugin in the [zwood16-tools marketplace](https://github.com/zwood16/ai-plugins). The plugin registers the server for you and lets you set its options when you install it. See the [marketplace README](https://github.com/zwood16/ai-plugins#installation) for install instructions.
+
 ## First start
 
 The first start builds the default (newest) version's index in the background. That takes a few seconds to about a minute, depending on disk or network speed, and tools wait for it. Other versions build the first time a tool asks for them. Later starts reuse the cache unless the help files changed. The cache lives in your user cache directory, not in the install, so upgrading the package keeps it. A new schema version rebuilds it automatically.
